@@ -381,6 +381,9 @@ class LinkService:
                 '未知重解析点': '目标是无法识别的重解析点，不能安全替换。',
                 '目标已有普通数据': '目标已有普通数据，替换前需选择备份或永久删除。',
             }[result['status']]
+            if result['status'] == '链接不匹配':
+                if not actual.exists():
+                    result['detail'] += ' 当前指向的路径不存在，现有链接已失效。'
         except (OSError, ValueError) as error:
             result['detail'] = str(error)
         return result

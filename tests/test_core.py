@@ -75,6 +75,31 @@ class LinkServiceTests(unittest.TestCase):
             self.skipTest(f"Windows does not permit creating this link: {message}")
         self.fail(f"Link operation failed unexpectedly: {result}")
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows environment variable and junction regression')
+    def test_variable_target_with_dangling_junction_can_be_safely_repaired(self):
+        spec = self.make_spec()
+        old_source = self.tree / 'old location'
+        old_source.mkdir()
+        core._junction(old_source, Path(spec.target))
+        old_source.rmdir()
+        variable_spec = LinkSpec(spec.project, spec.source,
+                                 r'%LINKMANAGER_TEST_ROOT%\item-target')
+        with patch.dict(os.environ, {'LINKMANAGER_TEST_ROOT': str(self.tree)}):
+            state = self.service.inspect(variable_spec)
+            self.assertEqual(state['status'], '链接不匹配')
+            self.assertEqual(state['target_kind'], 'junction')
+            self.assertEqual(state['resolved_target'], spec.target)
+            self.assertIn('当前指向的路径不存在', state['detail'])
+            plan = self.preview_one(variable_spec)
+            self.assertTrue(plan['valid'], plan['error'])
+            self.assertEqual(plan['action'], '替换已有链接')
+            self.assertEqual(core._readlink(Path(spec.target)), old_source)
+            result = self.service.execute([plan])
+            self.assertTrue(result['success'], result)
+            self.assertTrue(self.service.inspect(variable_spec)['correct'])
+        self.assertIn('%LINKMANAGER_TEST_ROOT%', variable_spec.target)
+        self.assertEqual((Path(spec.source) / 'payload.txt').read_text(encoding='utf-8'), 'source data')
+
     def test_creates_junction_and_skips_same_target(self) -> None:
         spec = self.make_spec()
         result = self.execute_one(spec)

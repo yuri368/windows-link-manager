@@ -550,8 +550,9 @@ class MainWindow(QMainWindow):
         self.title = label("全部链接", "title")
         context.addWidget(self.title)
         context.addStretch(1)
+        context.addWidget(label("全部项目：", "muted"))
         self.count_labels = []
-        for text in ("条配置", "条正确", "条待检查"):
+        for text in ("条配置", "条正确", "条需处理", "条待检查"):
             count = label("—", "number")
             self.count_labels.append(count)
             context.addWidget(count)
@@ -563,7 +564,7 @@ class MainWindow(QMainWindow):
         self.pending_banner.hide()
         body.addWidget(self.pending_banner)
         self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["", "项目", "类型", "源 · 实际数据", "目标 · 链接入口", "状态"])
+        self.table.setHorizontalHeaderLabels(["勾选", "项目", "类型", "源 · 实际数据", "目标 · 链接入口", "状态"])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -578,7 +579,7 @@ class MainWindow(QMainWindow):
         header.setMinimumSectionSize(28)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(False)
-        for column, width in enumerate((30, 94, 98, 256, 256, 106)):
+        for column, width in enumerate((46, 94, 98, 256, 256, 106)):
             self.table.setColumnWidth(column, width)
         self.table.itemChanged.connect(self.checked_changed)
         self.table.itemSelectionChanged.connect(self.remember_selection)
@@ -676,6 +677,9 @@ class MainWindow(QMainWindow):
         self.move_existing.toggled.connect(self.sync_policy)
         batch.addWidget(self.policy)
         self.mutating_controls.extend((self.backup, self.delete_existing, self.move_existing, self.policy))
+        self.operation_hint = label("请先勾选记录左侧方框", "muted")
+        self.operation_hint.setWordWrap(True)
+        batch.addWidget(self.operation_hint)
         batch.addStretch(1)
         self.refresh_button = button("刷新", self.refresh)
         batch.addWidget(self.refresh_button)
@@ -878,8 +882,11 @@ class MainWindow(QMainWindow):
         self.table.blockSignals(False)
         self.update_selection_info()
         total = len(self.specs)
-        healthy = sum(self.is_healthy(state) for state in self.statuses.values())
-        for widget, count in zip(self.count_labels, (total, healthy, total - healthy)):
+        states = [self.statuses.get(index, {}) for index in range(total)]
+        pending = sum(not state or state.get("status") in (None, "待检查") for state in states)
+        healthy = sum(self.is_healthy(state) for state in states
+                      if state and state.get("status") not in (None, "待检查"))
+        for widget, count in zip(self.count_labels, (total, healthy, total - healthy - pending, pending)):
             widget.setText(str(count))
         if self.table.rowCount():
             selected_row = next((row for row, index in enumerate(self.visible_indices)
@@ -907,8 +914,15 @@ class MainWindow(QMainWindow):
 
     def update_selection_info(self):
         self.selection_info.setText(f"显示 {len(self.visible_indices)} / {len(self.specs)} 条 · 已勾选 {len(self.checked)} 条（跨项目保留）")
-        self.preview_button.setEnabled(bool(self.checked) and not self.busy)
-        self.unlink_button.setEnabled(bool(self.checked) and not self.busy)
+        count = len(self.selected_specs())
+        hidden = len(self.checked.difference(self.visible_indices))
+        selection_hint = f"将预览已勾选的 {count} 条" + (f"（含隐藏记录 {hidden} 条）" if hidden else "")
+        self.operation_hint.setText(selection_hint if count else "请先勾选记录左侧方框；高亮行仅用于查看")
+        self.preview_button.setText(f"预览并创建（{count}）")
+        self.preview_button.setToolTip("先勾选记录左侧方框，再预览变更；不会立即执行。" if not count else
+                                       f"预览全部 {count} 条已勾选记录，包含其他项目或筛选隐藏的记录。")
+        self.preview_button.setEnabled(bool(count) and not self.busy)
+        self.unlink_button.setEnabled(bool(count) and not self.busy)
 
     def select_visible(self, checked):
         if checked:
@@ -942,6 +956,12 @@ class MainWindow(QMainWindow):
                 lines.append(title + str(resolved))
         if state.get("actual_target"):
             lines.append("当前指向：" + str(state["actual_target"]))
+        if state.get("status") == "链接不匹配":
+            lines.append("期望指向：" + str(state.get("resolved_source") or spec.source))
+            lines.append("期望类型：" + KINDS.get(spec.kind, spec.kind))
+            current_kind = state.get("target_kind", "unknown")
+            lines.append("当前类型：" + KINDS.get(current_kind, current_kind))
+            lines.append("处理方式：勾选此记录后预览。“保护普通目标”策略允许替换已有链接入口，无需选择永久删除；不会自动搬运数据，仍须通过安全校验。")
         lines.append(str(state.get("detail") or TIPS.get(spec.kind, "")))
         self.detail_text.setText("\n".join(lines))
 

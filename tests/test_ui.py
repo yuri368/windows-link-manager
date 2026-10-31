@@ -81,6 +81,49 @@ class UiTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("实际源路径：") for line in lines), text)
         self.assertFalse(any(line.startswith("实际目标路径：") for line in lines), text)
 
+    def test_global_counts_separate_checked_problems_from_pending(self):
+        self.window.statuses = {
+            0: {"status": "链接正确", "correct": True},
+            1: {"status": "链接不匹配", "correct": False},
+            2: {"status": "待创建", "correct": False},
+            3: {"status": "检查失败", "correct": False},
+        }
+        total = len(self.window.specs)
+        self.window.populate_table()
+        expected = [total, 1, 3, total - 4]
+        self.assertEqual([int(widget.text()) for widget in self.window.count_labels], expected)
+        self.window.search.setText("no matching records")
+        self.assertEqual(self.window.table.rowCount(), 0)
+        self.assertEqual([int(widget.text()) for widget in self.window.count_labels], expected)
+
+    def test_highlight_does_not_enable_actions_and_hidden_checks_are_counted(self):
+        self.window.table.selectRow(0)
+        self.assertFalse(self.window.preview_button.isEnabled())
+        self.assertIn("高亮行仅用于查看", self.window.operation_hint.text())
+        self.window.toggle_checked(0)
+        self.assertTrue(self.window.preview_button.isEnabled())
+        self.assertIn("（1）", self.window.preview_button.text())
+        self.window.search.setText("no matching records")
+        self.assertEqual(len(self.window.selected_specs()), 1)
+        self.assertTrue(self.window.preview_button.isEnabled())
+        self.assertIn("含隐藏记录", self.window.operation_hint.text())
+
+    def test_mismatched_link_detail_explains_expected_path_and_safe_policy(self):
+        spec = self.window.specs[0]
+        self.window.statuses[0] = {
+            "status": "链接不匹配", "correct": False, "target_kind": "junction",
+            "resolved_source": spec.source, "actual_target": "old destination",
+            "detail": "当前指向的路径不存在，现有链接已失效。",
+        }
+        self.window.populate_table()
+        self.window.table.selectRow(0)
+        self.window.show_detail()
+        text = self.window.detail_text.text()
+        self.assertIn("期望指向：" + spec.source, text)
+        self.assertIn("当前指向：old destination", text)
+        self.assertIn("无需选择永久删除", text)
+        self.assertIn("现有链接已失效", text)
+
     def test_table_refresh_updates_detail_for_already_selected_first_row(self):
         self.wait_task()
         self.window.table.selectRow(0)
