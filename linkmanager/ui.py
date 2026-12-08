@@ -507,6 +507,19 @@ class MainWindow(QMainWindow):
         self.projects.setItemDelegate(DesktopItemDelegate(self.projects))
         self.projects.currentItemChanged.connect(self.change_project)
         side.addWidget(self.projects, 1)
+        filter_box = QWidget()
+        filter_layout = QVBoxLayout(filter_box)
+        filter_layout.setContentsMargins(12, 4, 12, 8)
+        filter_layout.setSpacing(4)
+        filter_layout.addWidget(label("检查状态", "section"))
+        self.status_filter = QComboBox()
+        self.status_filter.setAccessibleName("按检查状态筛选链接")
+        for name, key in (("全部状态", "all"), ("需处理", "attention"),
+                          ("链接正确", "healthy"), ("待检查", "pending")):
+            self.status_filter.addItem(name, key)
+        self.status_filter.currentIndexChanged.connect(self.populate_table)
+        filter_layout.addWidget(self.status_filter)
+        side.addWidget(filter_box)
         self.mode_label = label("演示 · 仅模拟" if demo else "本地配置", "muted")
         self.mode_label.setContentsMargins(14, 0, 8, 4)
         side.addWidget(self.mode_label)
@@ -531,7 +544,7 @@ class MainWindow(QMainWindow):
             self.mutating_controls.append(control)
         toolbar.addStretch(1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索项目或路径  Ctrl+F")
+        self.search.setPlaceholderText("搜索项目、类型或路径  Ctrl+F")
         self.search.setClearButtonEnabled(True)
         self.search.setAccessibleName("搜索项目或路径")
         self.search.setMinimumWidth(150)
@@ -592,6 +605,10 @@ class MainWindow(QMainWindow):
         list_layout.setContentsMargins(0, 0, 0, 0)
         list_layout.setSpacing(0)
         list_layout.addWidget(self.table, 1)
+        self.empty_notice = label("", "muted", True)
+        self.empty_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_notice.setMargin(12)
+        list_layout.addWidget(self.empty_notice, 1)
         selection_row = QWidget()
         selection = QHBoxLayout(selection_row)
         selection.setContentsMargins(12, 4, 10, 4)
@@ -860,8 +877,19 @@ class MainWindow(QMainWindow):
     def populate_table(self):
         identity = self._selected_identity
         previous_scroll = self.table.verticalScrollBar().value()
-        query = self.search.text().casefold()
-        self.visible_indices = [i for i, spec in enumerate(self.specs) if (self.current_project is None or spec.project == self.current_project) and (not query or query in (spec.project + spec.source + spec.target + KINDS.get(spec.kind, "")).casefold())]
+        query = self.search.text().strip().casefold()
+        selected_group = self.status_filter.currentData()
+        self.visible_indices = [
+            i for i, spec in enumerate(self.specs)
+            if (self.current_project is None or spec.project == self.current_project)
+            and (selected_group == "all" or selected_group == self.status_group(self.statuses.get(i, {})))
+            and (not query or any(query in field.casefold() for field in
+                                  (spec.project, spec.source, spec.target, KINDS.get(spec.kind, ""), spec.kind)))
+        ]
+        self.table.setVisible(bool(self.visible_indices))
+        self.empty_notice.setVisible(not self.visible_indices)
+        self.empty_notice.setText("还没有链接配置\n点左上角「新增」，填写数据源和链接入口。" if not self.specs else
+                                  "没有符合条件的链接\n可切换项目、选择「全部状态」，或清除搜索。")
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.visible_indices))
         for row, index in enumerate(self.visible_indices):
@@ -876,16 +904,15 @@ class MainWindow(QMainWindow):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(str(value) if col != 5 else str(state.get("detail", value)))
                 if col == 5:
-                    item.setForeground(theme_color("good" if self.is_healthy(state) else "warning"))
+                    item.setForeground(theme_color({"healthy": "good", "attention": "warning",
+                                                    "pending": "muted"}[self.status_group(state)]))
                 self.table.setItem(row, col, item)
             self.table.setRowHeight(row, 30)
         self.table.blockSignals(False)
         self.update_selection_info()
         total = len(self.specs)
-        states = [self.statuses.get(index, {}) for index in range(total)]
-        pending = sum(not state or state.get("status") in (None, "待检查") for state in states)
-        healthy = sum(self.is_healthy(state) for state in states
-                      if state and state.get("status") not in (None, "待检查"))
+        groups = [self.status_group(self.statuses.get(i, {})) for i in range(total)]
+        pending, healthy = groups.count("pending"), groups.count("healthy")
         for widget, count in zip(self.count_labels, (total, healthy, total - healthy - pending, pending)):
             widget.setText(str(count))
         if self.table.rowCount():
@@ -901,6 +928,12 @@ class MainWindow(QMainWindow):
     @staticmethod
     def is_healthy(state):
         return bool(state.get("correct", False))
+
+    @classmethod
+    def status_group(cls, state):
+        if state.get("status") in (None, "待检查"):
+            return "pending"
+        return "healthy" if cls.is_healthy(state) else "attention"
 
     def checked_changed(self, item):
         if item.column() != 0:

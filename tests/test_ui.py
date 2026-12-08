@@ -96,6 +96,26 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.table.rowCount(), 0)
         self.assertEqual([int(widget.text()) for widget in self.window.count_labels], expected)
 
+    def test_status_filter_composes_with_search_and_keeps_hidden_checks(self):
+        window = self.window
+        window.statuses = {0: {"status": "链接正确", "correct": True},
+                           1: {"status": "链接源缺失", "correct": False}}
+        window.checked = {0}
+        window.status_filter.setCurrentIndex(window.status_filter.findData("attention"))
+        self.assertEqual(window.visible_indices, [1])
+        self.assertIn("隐藏记录 1 条", window.operation_hint.text())
+        self.assertEqual(window.selected_specs(), [window.specs[0]])
+        window.search.setText("other-project")
+        self.assertEqual(window.visible_indices, [])
+        self.assertFalse(window.empty_notice.isHidden())
+        self.assertIn("没有符合条件", window.empty_notice.text())
+        window.search.clear()
+        window.status_filter.setCurrentIndex(window.status_filter.findData("pending"))
+        self.assertEqual(window.visible_indices, list(range(2, len(window.specs))))
+        window.status_filter.setCurrentIndex(window.status_filter.findData("healthy"))
+        self.assertEqual(window.visible_indices, [0])
+        self.assertTrue(window.empty_notice.isHidden())
+
     def test_highlight_does_not_enable_actions_and_hidden_checks_are_counted(self):
         self.window.table.selectRow(0)
         self.assertFalse(self.window.preview_button.isEnabled())

@@ -18,6 +18,46 @@ class ProcessInterrupted(BaseException):
 
 
 class LinkServiceTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires a Windows junction")
+    def test_dangling_junction_can_be_unlinked_without_touching_other_data(self):
+        spec = self.make_spec("dangling")
+        source, target = Path(spec.source), Path(spec.target)
+        core._junction(source, target)
+        relocated = source.with_name("relocated")
+        source.rename(relocated)
+        state = self.service.inspect(spec)
+        self.assertEqual(state["status"], "链接源缺失")
+        self.assertTrue(state["target_exists"])
+        self.assertEqual(state["actual_target"], str(source))
+        self.assertTrue(self.service.unlink([spec])["success"])
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual((relocated / "payload.txt").read_text(encoding="utf-8"), "source data")
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows junction")
+    def test_replaced_source_file_is_not_a_healthy_directory_junction(self):
+        spec = self.make_spec("kind-change")
+        source, target = Path(spec.source), Path(spec.target)
+        core._junction(source, target)
+        source.rename(source.with_name("relocated"))
+        source.write_text("ordinary file", encoding="utf-8")
+        state = self.service.inspect(spec)
+        self.assertFalse(state["correct"])
+        self.assertEqual(state["status"], "源类型不符")
+        self.assertIn("文件夹", state["detail"])
+        self.assertFalse(self.preview_one(spec)["valid"])
+
+    def test_denied_entry_inspection_does_not_offer_creation(self):
+        spec = self.make_spec("inaccessible")
+        original = Path.lstat
+        def guarded(path):
+            if path == Path(spec.target):
+                raise PermissionError("入口不可读")
+            return original(path)
+        with patch.object(Path, "lstat", guarded):
+            state = self.service.inspect(spec)
+        self.assertEqual(state["status"], "检查失败")
+        self.assertIn("入口不可读", state["detail"])
+
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="linkmanager-core-")
         self.root = Path(self._temporary.name)

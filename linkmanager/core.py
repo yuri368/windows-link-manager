@@ -43,9 +43,10 @@ def _readlink(path: Path) -> Path:
 
 
 def _kind(path: Path, source: Path | None = None) -> str:
-    if not _exists(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         return 'missing'
-    info = path.lstat()
     tag = getattr(info, 'st_reparse_tag', 0)
     if tag == JUNCTION_TAG:
         return 'junction'
@@ -346,27 +347,39 @@ class LinkService:
                   'resolved_source': '', 'resolved_target': ''}
         try:
             source, target = _path(spec.source), _path(spec.target)
-            result.update(source_exists=source.exists(), target_exists=_exists(target),
-                          resolved_source=str(source), resolved_target=str(target))
+            result.update(resolved_source=str(source), resolved_target=str(target))
             # Do not traverse target parents which are themselves links.
             _reject_reparse(target, include_self=False)
             _reject_reparse(source)
+            try:
+                source_mode = source.stat().st_mode
+            except FileNotFoundError:
+                source_mode = None
+            source_exists = source_mode is not None
+            directory_source = spec.kind in ('dir_symlink', 'junction')
+            source_type_ok = source_exists and (
+                stat.S_ISDIR(source_mode) if directory_source else stat.S_ISREG(source_mode))
+            result['source_exists'] = source_exists
             kind = _kind(target, source)
             result['target_kind'] = kind
+            result['target_exists'] = kind != 'missing'
             if kind in ('junction', 'dir_symlink', 'file_symlink'):
                 actual = _readlink(target)
                 result['actual_target'] = str(actual)
                 correct = kind == spec.kind and _key(actual) == _key(source)
-                result['correct'] = correct and source.exists()
+                result['correct'] = correct and source_type_ok
                 result['status'] = '链接正确' if correct else '链接不匹配'
-                if not source.exists():
+                if correct and not source_exists:
                     result['status'] = '链接源缺失'
+                elif correct and not source_type_ok:
+                    result['status'] = '源类型不符'
             elif kind == 'hardlink':
                 result['correct'] = spec.kind == 'hardlink'
                 result['actual_target'] = str(source)
                 result['status'] = '链接正确' if spec.kind == 'hardlink' else '目标为硬链接'
             elif kind == 'missing':
-                result['status'] = '待创建' if source.exists() else '源路径不存在'
+                result['status'] = ('源路径不存在' if not source_exists else
+                                    '待创建' if source_type_ok else '源类型不符')
             elif kind == 'unknown_reparse':
                 result['status'] = '未知重解析点'
             else:
@@ -374,7 +387,8 @@ class LinkService:
             result['detail'] = {
                 '链接正确': '链接类型和指向均与配置一致。',
                 '链接不匹配': '当前链接的类型或指向与配置不一致。',
-                '链接源缺失': '配置的源路径不存在，请检查数据位置。',
+                '链接源缺失': '链接入口仍在，但指向的源已不存在。可找回源数据，或仅移除这个失效入口。',
+                '源类型不符': '此链接需要' + ('文件夹' if directory_source else '文件') + '作为源。请核对源路径或编辑配置中的链接类型。',
                 '目标为硬链接': '目标与源共享同一文件，但配置的链接类型不同。',
                 '待创建': '目标不存在，创建时将建立新的链接入口。',
                 '源路径不存在': '源路径不存在，不能创建链接。',
@@ -382,10 +396,12 @@ class LinkService:
                 '目标已有普通数据': '目标已有普通数据，替换前需选择备份或永久删除。',
             }[result['status']]
             if result['status'] == '链接不匹配':
+                if not source_exists:
+                    result['detail'] += ' 配置的源也不存在，请先核对数据位置。'
                 if not actual.exists():
                     result['detail'] += ' 当前指向的路径不存在，现有链接已失效。'
         except (OSError, ValueError) as error:
-            result['detail'] = str(error)
+            result.update(status='检查失败', correct=False, detail=str(error))
         return result
 
     def _validate(self, specs: list[LinkSpec], require_source: bool = True) -> list[tuple[Path, Path]]:

@@ -29,7 +29,7 @@ class SourceReleaseTests(unittest.TestCase):
         for name in (
             "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "requirements.txt",
             "pyproject.toml", "launcher.ps1", "启动.vbs", "启动.cmd", "演示.cmd",
-            ".gitignore",
+            ".gitignore", ".gitattributes",
         ):
             shutil.copy2(ROOT / name, self.source / name)
         for name in ("linkmanager", "tests", "examples", "docs", "scripts", "packaging", ".github"):

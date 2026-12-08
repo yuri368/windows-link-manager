@@ -1,0 +1,3 @@
+# cmd.exe can lose the first characters on subsequent UTF-8 lines after chcp.
+# Keep the two public double-click launchers in native Windows line endings.
+*.cmd text eol=crlf

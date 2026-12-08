@@ -23,6 +23,12 @@ def ps_string(value):
 
 @unittest.skipUnless(os.name == "nt" and POWERSHELL.is_file(), "Windows PowerShell 5.1 required")
 class LauncherTests(unittest.TestCase):
+    def test_double_click_cmd_launchers_have_windows_line_endings(self):
+        for name in ("启动.cmd", "演示.cmd"):
+            data = (ROOT / name).read_bytes()
+            self.assertIn(b"\r\n", data, name)
+            self.assertNotIn(b"\n", data.replace(b"\r\n", b""), name)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="linkmanager-launcher-")
         self.addCleanup(self.temp.cleanup)
