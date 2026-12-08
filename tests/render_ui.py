@@ -138,8 +138,8 @@ def main(argv=None):
         save_widget(app, long_window, output / "long-path.png")
         long_window.inspector_splitter.setSizes([180, 310])
         save_widget(app, long_window, output / "long-path-expanded.png")
-        assert long_source in long_window.detail_text.text()
-        assert long_target in long_window.detail_text.text()
+        assert [v.text() for v in long_window.map_values] == [long_target, long_source]
+        assert [v.toolTip() for v in long_window.map_values] == [long_target, long_source]
         long_window.close()
         long_window.deleteLater()
         settle(app)

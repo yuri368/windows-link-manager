@@ -4,12 +4,12 @@ from pathlib import Path
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, Qt, QUrl, QSize, QTimer
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QAbstractTextDocumentLayout, QPalette, QTextDocument, QTextOption
+from PySide6.QtGui import QAction, QDesktopServices, QFont, QKeySequence, QAbstractTextDocumentLayout, QPalette, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .config import LinkSpec, parse_config, read_config_text, save_config, serialize_config
@@ -18,6 +18,7 @@ from .models import PlanAction, can_recover, can_undo, record_needs_attention
 from .paths import normalize_path
 from .tasks import TaskRunner
 from .theme import theme_color
+from .visuals import LedgerDelegate, LinkMark, TONE_ROLE, status_tone
 
 KINDS = {
     "junction": "目录交接点 · Junction",
@@ -35,24 +36,26 @@ SHORT_KINDS = {"junction": "交接点", "dir_symlink": "目录符号链接",
                "file_symlink": "文件符号链接", "hardlink": "硬链接"}
 
 
-class DesktopItemDelegate(QStyledItemDelegate):
-    def __init__(self, parent=None, row_lines=False):
-        super().__init__(parent)
-        self.row_lines = row_lines
-
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        option.state &= ~QStyle.StateFlag.State_HasFocus
-
+class ProjectDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        if self.row_lines:
-            painter.save()
-            color = theme_color("border")
-            color.setAlpha(110)
-            painter.setPen(color)
-            painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
-            painter.restore()
+        if QApplication.instance().property("linkmanager_high_contrast"):
+            return super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        title, _, count = opt.text.rpartition("    ")
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        bounds = opt.rect.adjusted(11, 0, -10, 0)
+        label_bounds = bounds.adjusted(0, 0, -opt.fontMetrics.horizontalAdvance(count) - 7, 0)
+        painter.save()
+        painter.setFont(opt.font)
+        painter.setPen(theme_color("text"))
+        painter.drawText(label_bounds, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         opt.fontMetrics.elidedText(title, Qt.TextElideMode.ElideRight, label_bounds.width()))
+        painter.setPen(theme_color("muted"))
+        painter.drawText(bounds, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, count)
+        painter.restore()
 
 
 class WrappedPathDelegate(QStyledItemDelegate):
@@ -495,16 +498,26 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         self.sidebar = QFrame()
         self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(168)
+        self.sidebar.setFixedWidth(166)
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(0, 12, 0, 8)
         side.setSpacing(6)
-        side_heading = label("项目", "muted")
-        side_heading.setContentsMargins(14, 0, 0, 5)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(12, 4, 6, 11)
+        brand.setSpacing(8)
+        brand.addWidget(LinkMark())
+        brand_words = QVBoxLayout()
+        brand_words.setSpacing(1)
+        brand_words.addWidget(label("链接管理器", "brand"))
+        brand_words.addWidget(label("Windows 工作区", "brandMeta"))
+        brand.addLayout(brand_words, 1)
+        side.addLayout(brand)
+        side_heading = label("项目导航", "section")
+        side_heading.setContentsMargins(14, 0, 0, 3)
         side.addWidget(side_heading)
         self.projects = QListWidget()
         self.projects.setObjectName("projects")
-        self.projects.setItemDelegate(DesktopItemDelegate(self.projects))
+        self.projects.setItemDelegate(ProjectDelegate(self.projects))
         self.projects.currentItemChanged.connect(self.change_project)
         side.addWidget(self.projects, 1)
         filter_box = QWidget()
@@ -531,17 +544,24 @@ class MainWindow(QMainWindow):
         toolbar_frame = QFrame()
         toolbar_frame.setObjectName("toolbar")
         toolbar = QHBoxLayout(toolbar_frame)
-        toolbar.setContentsMargins(10, 7, 10, 7)
+        toolbar.setContentsMargins(13, 1, 12, 7)
         toolbar.setSpacing(5)
         self.add_button = tool_button("＋ 新增", self.add_entry)
         self.edit_button = tool_button("编辑", self.edit_entry)
         self.delete_button = tool_button("删配置", self.delete_entry)
+        self.delete_button.setObjectName("remove")
         self.delete_button.setToolTip("删除选中的配置记录；不操作磁盘")
-        self.save_button = tool_button("保存", self.save, QStyle.StandardPixmap.SP_DialogSaveButton)
+        self.save_button = tool_button("保存", self.save)
         self.save_button.setEnabled(False)
-        for control in (self.add_button, self.edit_button, self.delete_button, self.save_button):
+        for control in (self.add_button, self.edit_button, self.save_button):
             toolbar.addWidget(control)
             self.mutating_controls.append(control)
+        divider = QFrame()
+        divider.setObjectName("toolDivider")
+        divider.setFixedSize(1, 16)
+        toolbar.addWidget(divider)
+        toolbar.addWidget(self.delete_button)
+        self.mutating_controls.append(self.delete_button)
         toolbar.addStretch(1)
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索项目、类型或路径  Ctrl+F")
@@ -551,27 +571,28 @@ class MainWindow(QMainWindow):
         self.search.setMaximumWidth(270)
         self.search.textChanged.connect(self.populate_table)
         toolbar.addWidget(self.search, 1)
-        history_button = tool_button("历史", self.show_history)
+        history_button = tool_button("操作历史", self.show_history)
         history_button.setToolTip("操作历史与恢复")
         self.mutating_controls.append(history_button)
         toolbar.addWidget(history_button)
         body.addWidget(toolbar_frame)
         context_frame = QWidget()
         context = QHBoxLayout(context_frame)
-        context.setContentsMargins(12, 6, 10, 6)
+        context.setContentsMargins(15, 5, 12, 4)
         context.setSpacing(5)
         self.title = label("全部链接", "title")
         context.addWidget(self.title)
         context.addStretch(1)
-        context.addWidget(label("全部项目：", "muted"))
+        context.addWidget(label("全局", "muted"))
+        context.addSpacing(4)
         self.count_labels = []
-        for text in ("条配置", "条正确", "条需处理", "条待检查"):
+        for text in ("配置", "正确", "需处理", "待检查"):
             count = label("—", "number")
             self.count_labels.append(count)
             context.addWidget(count)
             context.addWidget(label(text, "muted"))
             context.addSpacing(7)
-        body.addWidget(context_frame)
+        body.insertWidget(0, context_frame)
         self.pending_banner = label("检测到中断或未完整恢复的操作。请在操作历史中核对记录及备份位置。", "error", True)
         self.pending_banner.setContentsMargins(12, 4, 12, 6)
         self.pending_banner.hide()
@@ -583,16 +604,18 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
-        self.table.setItemDelegate(DesktopItemDelegate(self.table, row_lines=True))
+        self.table.setItemDelegate(LedgerDelegate(self.table))
+        self.path_font = QFont("Consolas", 9)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(30)
         header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setMinimumSectionSize(28)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(False)
-        for column, width in enumerate((46, 94, 98, 256, 256, 106)):
+        for column, width in enumerate((42, 86, 90, 256, 256, 107)):
             self.table.setColumnWidth(column, width)
         self.table.itemChanged.connect(self.checked_changed)
         self.table.itemSelectionChanged.connect(self.remember_selection)
@@ -605,10 +628,21 @@ class MainWindow(QMainWindow):
         list_layout.setContentsMargins(0, 0, 0, 0)
         list_layout.setSpacing(0)
         list_layout.addWidget(self.table, 1)
+        self.empty_panel = QWidget()
+        empty_layout = QVBoxLayout(self.empty_panel)
+        empty_layout.setContentsMargins(12, 12, 12, 12)
+        empty_layout.setSpacing(5)
+        empty_layout.addStretch(1)
+        self.empty_title = label("", "emptyTitle")
+        self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_title)
         self.empty_notice = label("", "muted", True)
         self.empty_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_notice.setMargin(12)
-        list_layout.addWidget(self.empty_notice, 1)
+        empty_layout.addWidget(self.empty_notice)
+        self.empty_action = button("", self.empty_action_clicked)
+        empty_layout.addWidget(self.empty_action, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch(1)
+        list_layout.addWidget(self.empty_panel, 1)
         selection_row = QWidget()
         selection = QHBoxLayout(selection_row)
         selection.setContentsMargins(12, 4, 10, 4)
@@ -641,22 +675,52 @@ class MainWindow(QMainWindow):
         detail_top.addWidget(self.detail_toggle)
         self.detail_title = label("路径详情", "muted")
         detail_top.addWidget(self.detail_title, 1)
-        self.path_buttons = [tool_button("打开源", lambda: self.open_selected(False), QStyle.StandardPixmap.SP_DirOpenIcon),
+        self.path_buttons = [tool_button("打开源", lambda: self.open_selected(False)),
                              tool_button("目标位置", lambda: self.open_selected(True)),
                              tool_button("复制路径", self.copy_paths)]
         for path_button in self.path_buttons:
             detail_top.addWidget(path_button)
         detail_layout.addLayout(detail_top)
+        map_body = QWidget()
+        map_body.setObjectName("mapBody")
+        map_layout = QVBoxLayout(map_body)
+        map_layout.setContentsMargins(5, 1, 5, 3)
+        map_layout.setSpacing(3)
+        self.path_map = QWidget()
+        route = QHBoxLayout(self.path_map)
+        route.setContentsMargins(0, 0, 0, 0)
+        route.setSpacing(8)
+        self.map_values, self.map_roles = [], []
+        for pos, name in enumerate(("链接入口 · 目标", "实际数据 · 源")):
+            if pos:
+                self.map_arrow = label("→", "mapArrow")
+                route.addWidget(self.map_arrow)
+            block = QVBoxLayout()
+            block.setSpacing(2)
+            role = label(name, "mapRole")
+            value = label("", "pathValue", True)
+            value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+            value.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            block.addWidget(role)
+            block.addWidget(value)
+            route.addLayout(block, 1)
+            self.map_values.append(value)
+            self.map_roles.append(role)
+        map_layout.addWidget(self.path_map)
         self.detail_text = label("选中记录查看完整路径。", "muted", True)
         self.detail_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.detail_text.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.detail_text.setAccessibleName("选中链接的完整路径和检查说明")
         self.detail_text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        map_layout.addWidget(self.detail_text)
+        map_layout.addStretch(1)
         self.detail_body = QScrollArea()
+        self.detail_body.setObjectName("mapScroll")
         self.detail_body.setFrameShape(QFrame.Shape.NoFrame)
         self.detail_body.setWidgetResizable(True)
         self.detail_body.setMinimumHeight(70)
-        self.detail_body.setWidget(self.detail_text)
+        self.detail_body.setWidget(map_body)
         detail_layout.addWidget(self.detail_body)
         self.detail_toggle.toggled.connect(self.toggle_detail)
         self.inspector_splitter = QSplitter(Qt.Orientation.Vertical)
@@ -700,7 +764,7 @@ class MainWindow(QMainWindow):
         batch.addStretch(1)
         self.refresh_button = button("刷新", self.refresh)
         batch.addWidget(self.refresh_button)
-        self.unlink_button = button("仅移除链接", self.unlink_selected)
+        self.unlink_button = button("仅移除链接", self.unlink_selected, "remove")
         batch.addWidget(self.unlink_button)
         self.preview_button = button("预览并创建", self.preview_selected, "primary")
         batch.addWidget(self.preview_button)
@@ -874,6 +938,13 @@ class MainWindow(QMainWindow):
         self.title.setText(self.current_project or "全部链接")
         self.populate_table()
 
+    def empty_action_clicked(self):
+        if self.specs:
+            self.search.clear()
+            self.status_filter.setCurrentIndex(0)
+        elif not self.busy:
+            self.add_entry()
+
     def populate_table(self):
         identity = self._selected_identity
         previous_scroll = self.table.verticalScrollBar().value()
@@ -887,9 +958,11 @@ class MainWindow(QMainWindow):
                                   (spec.project, spec.source, spec.target, KINDS.get(spec.kind, ""), spec.kind)))
         ]
         self.table.setVisible(bool(self.visible_indices))
-        self.empty_notice.setVisible(not self.visible_indices)
-        self.empty_notice.setText("还没有链接配置\n点左上角「新增」，填写数据源和链接入口。" if not self.specs else
-                                  "没有符合条件的链接\n可切换项目、选择「全部状态」，或清除搜索。")
+        self.empty_panel.setVisible(not self.visible_indices)
+        self.empty_title.setText("创建第一条链接配置" if not self.specs else "没有符合条件的链接")
+        self.empty_notice.setText("填写数据源和链接入口。保存配置不会改动磁盘。" if not self.specs else
+                                  "可以清除搜索和状态筛选，已勾选的记录会保留。")
+        self.empty_action.setText("新增链接配置" if not self.specs else "清除筛选")
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.visible_indices))
         for row, index in enumerate(self.visible_indices):
@@ -903,9 +976,12 @@ class MainWindow(QMainWindow):
             for col, value in enumerate(values, 1):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(str(value) if col != 5 else str(state.get("detail", value)))
+                if col in (3, 4):
+                    item.setFont(self.path_font)
                 if col == 5:
-                    item.setForeground(theme_color({"healthy": "good", "attention": "warning",
-                                                    "pending": "muted"}[self.status_group(state)]))
+                    tone = status_tone(state)
+                    item.setData(TONE_ROLE, tone)
+                    item.setForeground(theme_color(tone))
                 self.table.setItem(row, col, item)
             self.table.setRowHeight(row, 30)
         self.table.blockSignals(False)
@@ -970,10 +1046,12 @@ class MainWindow(QMainWindow):
 
     def show_detail(self):
         index = self.selected_index()
+        self.empty_action.setEnabled(bool(self.specs) or not self.busy)
         self.edit_button.setEnabled(index is not None and not self.busy)
         self.delete_button.setEnabled(index is not None and not self.busy)
         for path_button in self.path_buttons:
             path_button.setEnabled(index is not None)
+        self.path_map.setVisible(index is not None)
         if index is None:
             self.detail_title.setText("路径详情")
             self.detail_text.setText("没有匹配的记录。可新增链接配置，或调整项目与搜索条件。")
@@ -981,13 +1059,23 @@ class MainWindow(QMainWindow):
         spec = self.specs[index]
         state = self.statuses.get(index, {})
         self.detail_title.setText(spec.project + " · " + KINDS.get(spec.kind, spec.kind))
-        lines = ["源：" + spec.source, "目标：" + spec.target]
+        hardlink = spec.kind == "hardlink"
+        self.map_arrow.setText("↔" if hardlink else "→")
+        self.map_arrow.setToolTip("两个名称共享同一文件" if hardlink else "配置的链接入口指向数据源")
+        names = ("目标名称", "源名称") if hardlink else ("链接入口 · 目标", "实际数据 · 源")
+        for role, value, caption, path in zip(self.map_roles, self.map_values, names, (spec.target, spec.source)):
+            role.setText(caption)
+            value.setAccessibleName(caption)
+            value.setToolTip(path)
+            value.setText(path)
+        lines = []
         for key, original, title in (("resolved_source", spec.source, "实际源路径："),
                                      ("resolved_target", spec.target, "实际目标路径：")):
             resolved = state.get(key)
             if resolved and resolved != original:
                 lines.append(title + str(resolved))
-        if state.get("actual_target"):
+        if (state.get("actual_target") and
+                (not state.get("correct") or state["actual_target"] != (state.get("resolved_source") or spec.source))):
             lines.append("当前指向：" + str(state["actual_target"]))
         if state.get("status") == "链接不匹配":
             lines.append("期望指向：" + str(state.get("resolved_source") or spec.source))

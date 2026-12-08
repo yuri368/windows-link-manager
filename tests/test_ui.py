@@ -18,6 +18,7 @@ from linkmanager.core import LinkService
 from linkmanager.demo import DEMO_TEXT, DemoService
 from linkmanager.models import PlanAction
 from linkmanager.theme import apply_theme, theme_color
+from linkmanager.visuals import TONE_ROLE
 from linkmanager.ui import ConfigEditor, EntryDialog, HistoryDialog, MainWindow, PreviewDialog, RecoveryDialog
 
 
@@ -66,6 +67,10 @@ class UiTests(unittest.TestCase):
         self.window.show_detail()
         return state, self.window.detail_text.text()
 
+    def assert_raw_mapping(self, spec):
+        self.assertEqual([v.text() for v in self.window.map_values], [spec.target, spec.source])
+        self.assertEqual([v.toolTip() for v in self.window.map_values], [spec.target, spec.source])
+
     def test_real_inspection_detail_shows_each_raw_path_once(self):
         source = Path(self.temp.name) / "ordinary source"
         source.mkdir()
@@ -76,8 +81,9 @@ class UiTests(unittest.TestCase):
 
         self.assertEqual(state["target_kind"], "missing")
         lines = text.splitlines()
-        self.assertEqual(sum(line == "源：" + spec.source for line in lines), 1, text)
-        self.assertEqual(sum(line == "目标：" + spec.target for line in lines), 1, text)
+        self.assert_raw_mapping(spec)
+        self.assertNotIn(spec.source, text)
+        self.assertNotIn(spec.target, text)
         self.assertFalse(any(line.startswith("实际源路径：") for line in lines), text)
         self.assertFalse(any(line.startswith("实际目标路径：") for line in lines), text)
 
@@ -96,6 +102,30 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.table.rowCount(), 0)
         self.assertEqual([int(widget.text()) for widget in self.window.count_labels], expected)
 
+    def test_status_chips_and_hardlink_mapping_do_not_change_selection(self):
+        window = self.window
+        window.statuses = {0: {"status": "链接正确", "correct": True},
+                           1: {"status": "待创建"}, 2: {"status": "链接源缺失"}}
+        window.populate_table()
+        self.assertEqual([window.table.item(i, 5).data(TONE_ROLE) for i in range(4)],
+                         ["good", "warning", "error", "muted"])
+        window.table.selectRow(0)
+        self.assertEqual(window.map_arrow.text(), "→")
+        self.assert_raw_mapping(window.specs[0])
+        window.table.selectRow(6)
+        self.assertEqual(window.map_arrow.text(), "↔")
+        self.assert_raw_mapping(window.specs[6])
+        self.assertFalse(window.checked)
+
+    def test_clear_filter_from_empty_result_retains_checks(self):
+        window = self.window
+        window.select_visible(True)
+        window.search.setText("not-a-demo-project")
+        self.assertFalse(window.empty_panel.isHidden())
+        window.empty_action.click()
+        self.assertEqual(window.table.rowCount(), len(window.specs))
+        self.assertEqual(len(window.checked), len(window.specs))
+
     def test_status_filter_composes_with_search_and_keeps_hidden_checks(self):
         window = self.window
         window.statuses = {0: {"status": "链接正确", "correct": True},
@@ -107,14 +137,14 @@ class UiTests(unittest.TestCase):
         self.assertEqual(window.selected_specs(), [window.specs[0]])
         window.search.setText("other-project")
         self.assertEqual(window.visible_indices, [])
-        self.assertFalse(window.empty_notice.isHidden())
-        self.assertIn("没有符合条件", window.empty_notice.text())
+        self.assertFalse(window.empty_panel.isHidden())
+        self.assertIn("没有符合条件", window.empty_title.text())
         window.search.clear()
         window.status_filter.setCurrentIndex(window.status_filter.findData("pending"))
         self.assertEqual(window.visible_indices, list(range(2, len(window.specs))))
         window.status_filter.setCurrentIndex(window.status_filter.findData("healthy"))
         self.assertEqual(window.visible_indices, [0])
-        self.assertTrue(window.empty_notice.isHidden())
+        self.assertTrue(window.empty_panel.isHidden())
 
     def test_highlight_does_not_enable_actions_and_hidden_checks_are_counted(self):
         self.window.table.selectRow(0)
@@ -318,8 +348,7 @@ class UiTests(unittest.TestCase):
             state, text = self.show_real_inspection(spec)
 
         lines = text.splitlines()
-        self.assertEqual(sum(line == "源：" + spec.source for line in lines), 1, text)
-        self.assertEqual(sum(line == "目标：" + spec.target for line in lines), 1, text)
+        self.assert_raw_mapping(spec)
         self.assertEqual(sum(line == "实际源路径：" + str(source) for line in lines), 1, text)
         self.assertEqual(sum(line == "实际目标路径：" + str(target) for line in lines), 1, text)
         self.assertIn("%LINKMANAGER_UI_TEST_ROOT%", spec.source)
@@ -339,8 +368,7 @@ class UiTests(unittest.TestCase):
 
         self.assertIn("LINKMANAGER_UI_TEST_UNDEFINED", state["detail"])
         self.assertIn(state["detail"], text)
-        self.assertEqual(sum(line == "源：" + spec.source for line in text.splitlines()), 1, text)
-        self.assertEqual(sum(line == "目标：" + spec.target for line in text.splitlines()), 1, text)
+        self.assert_raw_mapping(spec)
 
     def test_search_and_grouping_keep_checked_records(self):
         self.window.select_visible(True)
@@ -596,6 +624,8 @@ class UiTests(unittest.TestCase):
                         with self.subTest(mode=mode, foreground=foreground, background=background):
                             self.assertGreaterEqual(ratio(colors[foreground], colors[background]), 4.5)
                 if mode != "high_contrast":
+                    for token in ("muted", "good", "warning", "error"):
+                        self.assertGreaterEqual(ratio(colors[token], colors[token + "_wash"]), 4.5)
                     self.assertGreaterEqual(ratio(colors["on_accent"], colors["accent"]), 4.5)
                     self.assertGreaterEqual(ratio(colors["on_accent"], colors["accent_hover"]), 4.5)
                     self.assertNotIn("_hover", self.app.styleSheet())
