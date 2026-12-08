@@ -9,7 +9,7 @@ on:
         description: Release tag matching the project version
         type: string
         required: true
-        default: v2.0.2
+        default: v2.0.4
 
 permissions:
   contents: read
@@ -51,6 +51,17 @@ jobs:
       - name: Build the standalone Windows GUI
         shell: pwsh
         run: .\.venv\Scripts\python.exe scripts/build_windows.py --tag "$env:RELEASE_TAG" --dependency-licenses artifacts/dependency-licenses
+      - name: Open the actual portable ZIP before publication
+        shell: pwsh
+        run: |
+          $archive = @(Get-ChildItem -LiteralPath artifacts/releases -Filter '*-windows-x64.zip')
+          if ($archive.Count -ne 1) { throw 'Expected one portable ZIP' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'wlm-zip'
+          Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath $unpacked
+          $bundle = @(Get-ChildItem -LiteralPath $unpacked -Directory)
+          if ($bundle.Count -ne 1) { throw 'Expected one portable program directory' }
+          .\.venv\Scripts\python.exe scripts/smoke_windows.py --bundle $bundle[0].FullName --screenshot artifacts/smoke/portable-gui.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the current-user installer
         shell: pwsh
         run: |

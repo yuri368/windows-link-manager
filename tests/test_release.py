@@ -74,7 +74,7 @@ class SourceReleaseTests(unittest.TestCase):
                          "scripts/build_release.py", ".github/workflows/release.yml",
                          "scripts/build_windows.py", "scripts/windows_entry.py",
                          "scripts/collect_dependency_sources.py", "scripts/smoke_windows.py",
-                         "packaging/windows-link-manager.iss", "docs/release-notes.md",
+                         "packaging/windows-link-manager.iss", "docs/release-notes.md", "docs/guide.md",
                          "examples/软链接.txt"):
                 self.assertIn(prefix + name, names)
             for name in private_files:
