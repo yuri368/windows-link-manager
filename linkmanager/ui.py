@@ -258,12 +258,12 @@ class PreviewDialog(QDialog):
         valid = bool(plan) and all(item.get("valid", False) for item in plan)
         destructive_count = sum(item.get("action_code") == PlanAction.DELETE_DATA for item in plan)
         destructive = bool(destructive_count)
-        layout.addWidget(label("删除数据后创建" if destructive else "预览变更", "section"))
+        layout.addWidget(label("删除数据后创建" if destructive else "预览变更", "dialogTitle"))
         if destructive:
-            layout.addWidget(label(f"{destructive_count} 项将被永久删除 · 不备份，不可撤销", "error", True))
+            layout.addWidget(label(f"{destructive_count} 项永久删除 · 保留源数据 · 不可撤销", "error", True))
             plan = sorted(plan, key=lambda item: item.get("action_code") != PlanAction.DELETE_DATA)
         self.table = QTableWidget(len(plan), 4)
-        self.table.setHorizontalHeaderLabels(["项目 / 类型", "计划操作", "目标 · 链接入口", "源 / 迁移 / 备份 / 校验信息"])
+        self.table.setHorizontalHeaderLabels(["项目 / 类型", "计划操作", "目标 · 链接入口", "源与处理细节"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
@@ -291,11 +291,15 @@ class PreviewDialog(QDialog):
                 detail += "\n仅移除链接入口后重建，源数据保留。"
             elif item.get("action_code") == PlanAction.CREATE:
                 detail += "\n目标不存在，创建链接入口。"
-            values = [spec.project + "\n" + KINDS.get(spec.kind, spec.kind), item.get("action", ""), item.get("target", spec.target), detail]
+            deletes_data = item.get("action_code") == PlanAction.DELETE_DATA
+            action = "删除数据并创建" if deletes_data else item.get("action", "")
+            values = [spec.project + "\n" + KINDS.get(spec.kind, spec.kind), action, item.get("target", spec.target), detail]
             for col, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 cell.setToolTip(str(value))
-                if not item.get("valid") or (item.get("action_code") == PlanAction.DELETE_DATA and col in (1, 2)):
+                if deletes_data and not QApplication.instance().property("linkmanager_high_contrast"):
+                    cell.setBackground(theme_color("error_wash"))
+                if not item.get("valid") or (deletes_data and col in (1, 2)):
                     cell.setForeground(theme_color("error"))
                 self.table.setItem(row, col, cell)
         confirmation_table(self.table)
@@ -730,10 +734,8 @@ class MainWindow(QMainWindow):
         batch = QHBoxLayout(batch_frame)
         batch.setContentsMargins(10, 8, 10, 8)
         batch.setSpacing(6)
-        self.operation_hint = label("请勾选要操作的记录", "muted")
-        self.operation_hint.setWordWrap(True)
-        batch.addWidget(self.operation_hint)
-        batch.addStretch(1)
+        self.operation_hint = label("勾选要操作的记录", "muted")
+        batch.addWidget(self.operation_hint, 1)
         self.refresh_button = button("刷新", self.refresh)
         batch.addWidget(self.refresh_button)
         self.unlink_button = button("移除链接", self.unlink_selected)
@@ -1000,8 +1002,7 @@ class MainWindow(QMainWindow):
         header = self.table.horizontalHeader()
         size = self.select_button.sizeHint()
         self.select_button.resize(size)
-        self.select_button.move(header.sectionViewportPosition(0) + (header.sectionSize(0) - size.width()) // 2,
-                                (header.height() - size.height()) // 2)
+        self.select_button.move(header.sectionViewportPosition(0) + 3, (header.height() - size.height()) // 2)
 
     def toggle_visible_checks(self, _checked=False):
         if not self.visible_indices:

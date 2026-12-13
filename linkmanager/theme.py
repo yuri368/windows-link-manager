@@ -38,6 +38,7 @@ QFrame#inspector { border-top: 1px solid @border; background: @alternate; }
 QFrame#batchbar { border-top: 1px solid @border; background: @surface; }
 QWidget#mapBody, QScrollArea#mapScroll { background: @alternate; border: none; }
 QLabel#title { font-size: 15pt; font-weight: 700; }
+QLabel#dialogTitle { font-size: 12pt; font-weight: 700; }
 QLabel#brand { font-size: 11pt; font-weight: 700; }
 QLabel#emptyTitle { font-size: 12pt; font-weight: 600; }
 QLabel#section, QLabel#mapRole { font-size: 9pt; font-weight: 600; }
@@ -55,7 +56,6 @@ QLineEdit, QPlainTextEdit, QComboBox, QListWidget {
  padding: 3px 6px; selection-background-color: @selection; selection-color: @text;
 }
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border: 1px solid @accent; }
-QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 17px; border: none; }
 QPushButton, QToolButton { background: @surface; border: 1px solid @border; border-radius: 5px; padding: 3px 9px; min-height: 18px; }
 QPushButton:hover, QToolButton:hover { background: @hover; }
 QPushButton:pressed, QToolButton:pressed { background: @selection; }
