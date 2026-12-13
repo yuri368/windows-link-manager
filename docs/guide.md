@@ -18,6 +18,10 @@ C:\Example\settings.json
 
 表格编辑会按统一格式重写文本，需保留注释时请使用原始配置编辑。保存已有配置时，旧版本会留在配置旁的 `.backups`。配置和操作历史不是同一份数据：仅导入配置不会导入历史，也不会立即在磁盘上创建链接。
 
+## 创建与移除
+
+普通创建和移除一次点击即可，结果在状态栏。完成后只检查受影响的记录；F5 可手动全部刷新。备份、迁移和永久删除先预览；永久删除普通数据需要明确确认。
+
 ## 目标位置已经有数据怎么办？
 
 | 策略 | 执行后的变化 |
@@ -54,5 +58,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe scripts/collect_dependency_sources.py
 .\.venv\Scripts\python.exe scripts/build_windows.py
 ```
+
+从仓库根目录运行 `python -m scripts.benchmark_links` 可测单个和批量 Junction 的创建及移除。用 `--root H:\Yuri368` 指定测试盘；不会读取或修改现有配置和历史。
 
 真实文件操作测试使用临时目录；没有 Windows 符号链接权限时，对应子用例会跳过。发行工作流在 Windows 上构建，使用 Inno Setup 6 生成当前用户安装器，在隔离目录测试安装、启动和卸载。项目源代码包及 Qt/PySide 对应源码面向开发者，使用程序无需下载。

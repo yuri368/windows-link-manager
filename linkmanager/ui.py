@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from .config import LinkSpec, parse_config, read_config_text, save_config, serialize_config
 from .draft import ConfigDraft
 from .models import PlanAction, can_recover, can_undo, record_needs_attention
-from .paths import normalize_path
+from .paths import normalize_path, within
 from .tasks import TaskRunner
 from .theme import theme_color
 from .visuals import LedgerDelegate, LinkMark, TONE_ROLE, status_tone
@@ -27,10 +27,10 @@ KINDS = {
     "hardlink": "文件硬链接",
 }
 TIPS = {
-    "junction": "适合把应用数据目录映射到其他磁盘。源必须是已有文件夹。",
-    "dir_symlink": "适合目录映射。Windows 可能需要开发者模式或管理员权限。",
-    "file_symlink": "适合单个文件映射。Windows 可能需要开发者模式或管理员权限。",
-    "hardlink": "两个文件入口共享同一份内容，必须在同一个卷。仅删除入口不会删除另一入口。",
+    "junction": "链接到现有文件夹，可跨盘。",
+    "dir_symlink": "链接到文件夹，可能需要开发者模式或管理员权限。",
+    "file_symlink": "链接到文件，可能需要开发者模式或管理员权限。",
+    "hardlink": "同卷文件的另一个名称，内容共享。",
 }
 SHORT_KINDS = {"junction": "交接点", "dir_symlink": "目录符号链接",
                "file_symlink": "文件符号链接", "hardlink": "硬链接"}
@@ -256,9 +256,8 @@ class PreviewDialog(QDialog):
         self.resize(920, 530)
         layout = QVBoxLayout(self)
         valid = bool(plan) and all(item.get("valid", False) for item in plan)
-        destructive = any(item.get("delete_existing", False) for item in plan)
+        destructive = any(item.get("action_code") == PlanAction.DELETE_DATA for item in plan)
         layout.addWidget(label("检查本次变更", "section"))
-        layout.addWidget(label("逐项列出链接入口、实际数据与备份位置。执行前会重新检查状态，避免覆盖预览后出现的新内容。", "muted", True))
         self.table = QTableWidget(len(plan), 4)
         self.table.setHorizontalHeaderLabels(["项目 / 类型", "计划操作", "目标 · 链接入口", "源 / 迁移 / 备份 / 校验信息"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -279,8 +278,7 @@ class PreviewDialog(QDialog):
                     files = sum(entry.get("kind") == "file" for entry in entries.values())
                     folders = sum(path != "." and entry.get("kind") == "directory" for path, entry in entries.items())
                     detail += f"\n预检内容：{files} 个文件、{folders} 个子目录。"
-                detail += "\n先合并目标内容，再创建交接点；同名文件不覆盖。"
-                detail += "\n撤销时移回本次迁入的内容，源目录原有内容保留。"
+                detail += "\n先合并，再建交接点。同名文件不覆盖。"
                 if demo:
                     detail += "\n演示仅模拟迁移，不检查或移动真实文件。"
             elif item.get("action_code") == PlanAction.DELETE_DATA:
@@ -298,25 +296,20 @@ class PreviewDialog(QDialog):
                 self.table.setItem(row, col, cell)
         confirmation_table(self.table)
         layout.addWidget(self.table, 1)
-        self.consent = QCheckBox("我已检查路径，确认按以上计划创建或替换链接。" if not demo else "确认模拟此计划（演示模式不操作真实链接）。")
-        layout.addWidget(self.consent)
-        self.delete_consent = QCheckBox("我确认永久删除列出的目标及其内容，不备份，已删除的数据不能撤销恢复。")
+        self.delete_consent = QCheckBox("确认永久删除目标数据（不备份，不可撤销）")
         self.delete_consent.setObjectName("danger")
         self.delete_consent.setVisible(destructive)
-        if destructive:
-            layout.addWidget(label("原版功能：先永久删除目标，再创建所选链接。已有目录内的链接只移除入口，源数据保留；普通目标数据不会进入回收站。", "error", True))
         layout.addWidget(self.delete_consent)
         if not valid:
-            layout.addWidget(label("存在校验问题，本批次不会执行。请修正红色条目后重新预览。", "error", True))
+            layout.addWidget(label("请先修正标红的记录。", "error", True))
         buttons = QHBoxLayout()
         buttons.addStretch()
         buttons.addWidget(button("返回修改", self.reject))
-        self.run_button = button("确认并执行" if not demo else "模拟执行", self.accept, "primary")
-        self.run_button.setEnabled(False)
+        self.run_button = button("执行" if not demo else "模拟执行", self.accept, "primary")
         def update_consent():
-            self.run_button.setEnabled(self.consent.isChecked() and valid and (not destructive or self.delete_consent.isChecked()))
-        self.consent.toggled.connect(update_consent)
+            self.run_button.setEnabled(valid and (not destructive or self.delete_consent.isChecked()))
         self.delete_consent.toggled.connect(update_consent)
+        update_consent()
         buttons.addWidget(self.run_button)
         layout.addLayout(buttons)
 
@@ -404,7 +397,7 @@ class RecoveryDialog(QDialog):
         self.setWindowTitle("恢复前核对")
         self.resize(820, 440)
         layout = QVBoxLayout(self)
-        layout.addWidget(label("检查未完成操作的恢复计划", "section"))
+        layout.addWidget(label("恢复预览", "section"))
         layout.addWidget(label(str(result.get("message", "")), "muted", True))
         table = self.table = QTableWidget(len(result.get("results", [])), 2)
         table.setHorizontalHeaderLabels(["目标 · 链接入口", "核对与恢复计划"])
@@ -419,15 +412,11 @@ class RecoveryDialog(QDialog):
                 table.setItem(row, column, cell)
         confirmation_table(table)
         layout.addWidget(table, 1)
-        layout.addWidget(label("确认后会再次检查链接、备份和迁移内容，发生外部变化时拒绝恢复。永久删除的数据不能恢复。", "muted", True))
-        self.consent = QCheckBox("我已核对以上路径及计划，确认执行恢复。")
-        layout.addWidget(self.consent)
         actions = QHBoxLayout()
         actions.addStretch()
         actions.addWidget(button("返回", self.reject))
         self.run_button = button("确认恢复", self.accept, "primary")
-        self.run_button.setEnabled(False)
-        self.consent.toggled.connect(lambda checked: self.run_button.setEnabled(checked and bool(result.get("success"))))
+        self.run_button.setEnabled(bool(result.get("success")))
         actions.addWidget(self.run_button)
         layout.addLayout(actions)
 
@@ -758,7 +747,7 @@ class MainWindow(QMainWindow):
         self.move_existing.toggled.connect(self.sync_policy)
         batch.addWidget(self.policy)
         self.mutating_controls.extend((self.backup, self.delete_existing, self.move_existing, self.policy))
-        self.operation_hint = label("请先勾选记录左侧方框", "muted")
+        self.operation_hint = label("请勾选要操作的记录", "muted")
         self.operation_hint.setWordWrap(True)
         batch.addWidget(self.operation_hint)
         batch.addStretch(1)
@@ -766,7 +755,7 @@ class MainWindow(QMainWindow):
         batch.addWidget(self.refresh_button)
         self.unlink_button = button("仅移除链接", self.unlink_selected, "remove")
         batch.addWidget(self.unlink_button)
-        self.preview_button = button("预览并创建", self.preview_selected, "primary")
+        self.preview_button = button("创建链接", self.preview_selected, "primary")
         batch.addWidget(self.preview_button)
         body.addWidget(batch_frame)
         self.feedback = label("", "muted")
@@ -867,7 +856,8 @@ class MainWindow(QMainWindow):
         self.policy.setToolTip("将普通目标目录的内容移入源目录，再创建交接点；递归合并目录，同名文件或类型冲突会阻止整批执行。" if index == 3 else
                                "永久删除普通目标及其全部内容，不备份且不可恢复；执行前须再次确认。" if index == 2 else
                                "同目录重命名保留普通目标，预览显示备份路径。" if index == 1 else
-                               "拒绝覆盖普通文件或文件夹；仅创建或修正链接入口。")
+                               "只操作链接，不覆盖普通文件。")
+        self.update_selection_info()
 
     def table_context_menu(self, position):
         item = self.table.itemAt(position)
@@ -1025,11 +1015,12 @@ class MainWindow(QMainWindow):
         self.selection_info.setText(f"显示 {len(self.visible_indices)} / {len(self.specs)} 条 · 已勾选 {len(self.checked)} 条（跨项目保留）")
         count = len(self.selected_specs())
         hidden = len(self.checked.difference(self.visible_indices))
-        selection_hint = f"将预览已勾选的 {count} 条" + (f"（含隐藏记录 {hidden} 条）" if hidden else "")
-        self.operation_hint.setText(selection_hint if count else "请先勾选记录左侧方框；高亮行仅用于查看")
-        self.preview_button.setText(f"预览并创建（{count}）")
-        self.preview_button.setToolTip("先勾选记录左侧方框，再预览变更；不会立即执行。" if not count else
-                                       f"预览全部 {count} 条已勾选记录，包含其他项目或筛选隐藏的记录。")
+        selection_hint = f"已勾选 {count} 条" + (f" · 隐藏 {hidden} 条" if hidden else "")
+        self.operation_hint.setText(selection_hint if count else "勾选要操作的记录")
+        review = self.policy.currentIndex() != 0 or bool(hidden)
+        caption = "预览并创建" if review else "创建链接"
+        self.preview_button.setText(f"{caption}（{count}）" if count else caption)
+        self.preview_button.setToolTip("查看变更后执行。" if review else "创建或修正链接，不覆盖普通文件。")
         self.preview_button.setEnabled(bool(count) and not self.busy)
         self.unlink_button.setEnabled(bool(count) and not self.busy)
 
@@ -1082,7 +1073,7 @@ class MainWindow(QMainWindow):
             lines.append("期望类型：" + KINDS.get(spec.kind, spec.kind))
             current_kind = state.get("target_kind", "unknown")
             lines.append("当前类型：" + KINDS.get(current_kind, current_kind))
-            lines.append("处理方式：勾选此记录后预览。“保护普通目标”策略允许替换已有链接入口，无需选择永久删除；不会自动搬运数据，仍须通过安全校验。")
+            lines.append("勾选后点「创建链接」可修正指向，不会移动源数据。")
         lines.append(str(state.get("detail") or TIPS.get(spec.kind, "")))
         self.detail_text.setText("\n".join(lines))
 
@@ -1137,7 +1128,7 @@ class MainWindow(QMainWindow):
         if self.busy:
             return
         index = self.selected_index()
-        if index is not None and QMessageBox.question(self, "删除配置记录", "从配置草稿中删除这条记录？此操作只编辑配置，不操作磁盘上的链接或数据。", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+        if index is not None and QMessageBox.question(self, "删除配置记录", "移除这条配置？磁盘上的链接和数据不变。", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.specs.pop(index)
             self.draft_changed()
 
@@ -1244,14 +1235,33 @@ class MainWindow(QMainWindow):
         self.feedback.setText("操作失败：" + message)
         QMessageBox.critical(self, "操作失败", message)
 
-    def collect_status(self, specs=None):
+    def collect_status(self, specs=None, indices=None):
+        specs = tuple(self.specs) if specs is None else specs
         results = {}
-        for index, spec in enumerate(tuple(self.specs) if specs is None else specs):
+        for index in (range(len(specs)) if indices is None else indices):
+            spec = specs[index]
             try:
                 results[index] = self.service.inspect(spec)
             except Exception as exc:
                 results[index] = {"status": "检查失败", "correct": False, "detail": str(exc)}
         return results
+
+    @staticmethod
+    def affected_indices(specs, indices, *, include_sources=False):
+        def paths_for(spec, both=True):
+            paths = []
+            for raw in (spec.source, spec.target) if both else (spec.target,):
+                try:
+                    paths.append(normalize_path(raw))
+                except ValueError:
+                    pass  # Invalid rows cannot have a known dependency.
+            return paths
+
+        selected = set(indices)
+        changed = [path for index in indices for path in paths_for(specs[index], include_sources)]
+        return [index for index, spec in enumerate(specs)
+                if index in selected or any(within(path, root)
+                                            for path in paths_for(spec) for root in changed)]
 
     def refresh(self, initial=False):
         specs = tuple(self.specs)
@@ -1266,7 +1276,7 @@ class MainWindow(QMainWindow):
             statuses, records = data
             self.statuses = statuses
             self.populate_table()
-            self.feedback.setText("演示模式：操作仅用于模拟。" if self.demo else "已读取链接状态。勾选记录后可预览本次变更。")
+            self.feedback.setText("演示模式：操作仅用于模拟。" if self.demo else "链接状态已更新。")
             self.update_pending(records)
         self.start_task(read_view, updated, "正在读取链接状态…", read_only=True)
 
@@ -1274,39 +1284,73 @@ class MainWindow(QMainWindow):
         return [self.specs[index] for index in sorted(self.checked) if index < len(self.specs)]
 
     def preview_selected(self):
-        specs = self.selected_specs()
-        if not specs:
+        indices = [i for i in sorted(self.checked) if i < len(self.specs)]
+        if not indices:
             return
+        specs = tuple(self.specs)
+        selected = [specs[i] for i in indices]
         backup = self.backup.isChecked()
         delete_existing = self.delete_existing.isChecked()
         move_existing = self.move_existing.isChecked()
+        review = backup or delete_existing or move_existing or bool(self.checked.difference(self.visible_indices))
+
+        def plan_for_selection():
+            return self.service.preview(selected, backup_existing=backup, delete_existing=delete_existing,
+                                        move_existing=move_existing)
+
+        def execute_plan(plan):
+            result = self.service.execute(plan)
+            moved_data = any(item.get("action_code") == PlanAction.MOVE_DATA for item in plan)
+            return result, self.collect_status(specs, self.affected_indices(specs, indices, include_sources=moved_data))
+
+        if not review:
+            def create():
+                plan = plan_for_selection()
+                if not all(item["valid"] for item in plan):
+                    failures = [{"target": item["target"], "message": item["error"]}
+                                for item in plan if not item["valid"]]
+                    return {"success": False, "message": "未创建：" + failures[0]["message"],
+                            "results": failures}, {}
+                return execute_plan(plan)
+            self.start_task(create, self.operation_done, "正在创建链接…")
+            return
+
         def ready(plan):
             dialog = PreviewDialog(plan, self, self.demo)
             if dialog.exec() == QDialog.DialogCode.Accepted:
-                self.start_task(lambda: (self.service.execute(plan), self.collect_status()), self.operation_done, "正在创建链接并验证结果…")
-        self.start_task(lambda: self.service.preview(specs, backup_existing=backup, delete_existing=delete_existing, move_existing=move_existing), ready, "正在校验所选路径与变更计划…", read_only=True)
+                self.start_task(lambda: execute_plan(plan), self.operation_done, "正在创建链接…")
+        self.start_task(plan_for_selection, ready, "正在生成预览…", read_only=True)
 
     def unlink_selected(self):
-        specs = self.selected_specs()
-        if not specs:
+        indices = [i for i in sorted(self.checked) if i < len(self.specs)]
+        if not indices:
             return
-        paths = "\n".join(spec.target for spec in specs)
-        dialog = QMessageBox(QMessageBox.Icon.Warning, "确认仅移除链接", f"将检查并移除以下 {len(specs)} 个链接入口：\n\n{paths}\n\n源数据保留。普通文件或文件夹会被拒绝。", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
-        dialog.setDefaultButton(QMessageBox.StandardButton.No)
-        if dialog.exec() == QMessageBox.StandardButton.Yes:
-            self.start_task(lambda: (self.service.unlink(specs), self.collect_status()), self.operation_done, "正在检查并移除链接入口…")
+        specs = tuple(self.specs)
+        selected = [specs[i] for i in indices]
+        hidden = len(self.checked.difference(self.visible_indices))
+        if hidden and QMessageBox.question(
+                self, "移除链接", f"将移除 {len(indices)} 个链接，其中 {hidden} 个不在当前列表。源数据保留。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.start_task(lambda: (self.service.unlink(selected),
+                                 self.collect_status(specs, self.affected_indices(specs, indices))),
+                        self.operation_done, "正在移除链接…")
 
-    def operation_done(self, data):
+    def operation_done(self, data, *, refresh_history=False):
         result, statuses = data
-        self.statuses = statuses
-        self.populate_table()
-        self.feedback.setText(str(result.get("message", "操作结束")))
-        self.update_pending()
-        text = str(result.get("message", ""))
-        details = "\n\n".join(str(row.get("target", "")) + "\n" + str(row.get("message", "")) for row in result.get("results", []))
-        box = QMessageBox(QMessageBox.Icon.Information if result.get("success") else QMessageBox.Icon.Warning, "操作结果", text, QMessageBox.StandardButton.Ok, self)
-        box.setDetailedText(details)
-        box.exec()
+        self.statuses.update(statuses)
+        if statuses:
+            self.populate_table()
+        text = str(result.get("message", "操作结束"))
+        self.feedback.setText(text)
+        if refresh_history or not result.get("success"):
+            self.update_pending()
+        if not result.get("success"):
+            details = "\n\n".join(str(row.get("target", "")) + "\n" + str(row.get("message", "")) for row in result.get("results", []))
+            box = QMessageBox(QMessageBox.Icon.Warning, "操作未完成", text, QMessageBox.StandardButton.Ok, self)
+            box.setDetailedText(details)
+            box.exec()
 
     def update_pending(self, records=None):
         try:
@@ -1315,7 +1359,7 @@ class MainWindow(QMainWindow):
             if records is None:
                 records = self.service.history()
             unfinished = any(record_needs_attention(record) for record in records)
-            self.pending_banner.setText("检测到中断或未完整恢复的操作。请在“操作历史与恢复”中核对记录及备份位置。")
+            self.pending_banner.setText("有未完成的操作。查看「操作历史与恢复」。")
             self.pending_banner.setVisible(unfinished)
         except Exception as exc:
             self.pending_banner.setText("无法读取操作历史：" + str(exc))
@@ -1330,7 +1374,8 @@ class MainWindow(QMainWindow):
                 return
             if dialog.undo_id:
                 record_id = dialog.undo_id
-                self.start_task(lambda: (self.service.undo(record_id), self.collect_status()), self.operation_done, "正在核对历史并撤销…")
+                self.start_task(lambda: (self.service.undo(record_id), self.collect_status()),
+                                lambda data: self.operation_done(data, refresh_history=True), "正在撤销…")
             elif dialog.recovery_id:
                 self.preview_recovery(dialog.recovery_id)
         self.start_task(self.service.history, ready, "正在读取操作历史…", read_only=True)
@@ -1340,7 +1385,7 @@ class MainWindow(QMainWindow):
             dialog = RecoveryDialog(result, self)
             if result.get("success") and dialog.exec() == QDialog.DialogCode.Accepted:
                 self.start_task(lambda: (self.service.recover(record_id), self.collect_status()),
-                                self.operation_done, "正在重新核对路径并恢复…")
+                                lambda data: self.operation_done(data, refresh_history=True), "正在恢复…")
             elif not result.get("success"):
                 # Failed plans still remain reviewable, with confirmation disabled.
                 dialog.exec()
@@ -1375,7 +1420,7 @@ class MainWindow(QMainWindow):
             self.feedback.setText("已复制源路径与目标路径。")
 
     def show_help(self):
-        QMessageBox.information(self, "链接管理器使用帮助", "1. 按项目管理链接配置，勾选需要处理的记录。\n2. 源是已有数据位置，目标是应用访问的链接入口。\n3. 点击“预览并创建”，检查路径后确认执行。\n4. 不勾选替换选项时保护普通数据；可选“备份后替换”“永久删除后创建”，或“移入源目录后创建交接点”（仅 Junction；同名文件不覆盖）。\n5. 原版删除功能：先永久删除目标及其内容，再创建链接，不备份，不可恢复；已有正确链接也会移除后重建。\n6. “仅移除链接”保留源数据。含永久删除的创建记录不能撤销恢复普通数据。\n7. 编辑配置不会立即操作磁盘；Ctrl+S 保存配置。\n\n类型：目录交接点、目录符号链接、文件符号链接、文件硬链接。\n符号链接可能需要开发者模式或管理员权限；硬链接必须同卷。")
+        QMessageBox.information(self, "链接管理器使用帮助", "1. 按项目管理链接配置，勾选需要处理的记录。\n2. 源是已有数据位置，目标是应用访问的链接入口。\n3. 点「创建链接」直接执行；备份、迁移和永久删除会先预览。\n4. 不勾选替换选项时保护普通数据；可选“备份后替换”“永久删除后创建”，或“移入源目录后创建交接点”（仅 Junction；同名文件不覆盖）。\n5. 原版删除功能：先永久删除目标及其内容，再创建链接，不备份，不可恢复；已有正确链接也会移除后重建。\n6. “仅移除链接”保留源数据。含永久删除的创建记录不能撤销恢复普通数据。\n7. 编辑配置不会立即操作磁盘；Ctrl+S 保存配置。\n\n类型：目录交接点、目录符号链接、文件符号链接、文件硬链接。\n符号链接可能需要开发者模式或管理员权限；硬链接必须同卷。")
 
     def closeEvent(self, event):
         if self.busy:

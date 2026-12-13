@@ -133,7 +133,7 @@ class UiTests(unittest.TestCase):
         window.checked = {0}
         window.status_filter.setCurrentIndex(window.status_filter.findData("attention"))
         self.assertEqual(window.visible_indices, [1])
-        self.assertIn("隐藏记录 1 条", window.operation_hint.text())
+        self.assertIn("隐藏 1 条", window.operation_hint.text())
         self.assertEqual(window.selected_specs(), [window.specs[0]])
         window.search.setText("other-project")
         self.assertEqual(window.visible_indices, [])
@@ -149,14 +149,14 @@ class UiTests(unittest.TestCase):
     def test_highlight_does_not_enable_actions_and_hidden_checks_are_counted(self):
         self.window.table.selectRow(0)
         self.assertFalse(self.window.preview_button.isEnabled())
-        self.assertIn("高亮行仅用于查看", self.window.operation_hint.text())
+        self.assertEqual("勾选要操作的记录", self.window.operation_hint.text())
         self.window.toggle_checked(0)
         self.assertTrue(self.window.preview_button.isEnabled())
         self.assertIn("（1）", self.window.preview_button.text())
         self.window.search.setText("no matching records")
         self.assertEqual(len(self.window.selected_specs()), 1)
         self.assertTrue(self.window.preview_button.isEnabled())
-        self.assertIn("含隐藏记录", self.window.operation_hint.text())
+        self.assertIn("隐藏 1 条", self.window.operation_hint.text())
 
     def test_mismatched_link_detail_explains_expected_path_and_safe_policy(self):
         spec = self.window.specs[0]
@@ -171,7 +171,7 @@ class UiTests(unittest.TestCase):
         text = self.window.detail_text.text()
         self.assertIn("期望指向：" + spec.source, text)
         self.assertIn("当前指向：old destination", text)
-        self.assertIn("无需选择永久删除", text)
+        self.assertIn("不会移动源数据", text)
         self.assertIn("现有链接已失效", text)
 
     def test_table_refresh_updates_detail_for_already_selected_first_row(self):
@@ -404,17 +404,43 @@ class UiTests(unittest.TestCase):
         self.assertTrue(self.window.save())
         self.assertIn("注释应保留", self.config.read_text(encoding="utf-8"))
 
-    def test_preview_requires_confirmation_and_blocks_invalid_batch(self):
+    def test_preview_blocks_invalid_batch_without_duplicate_consent(self):
         plan = self.service.preview(self.window.specs, backup_existing=False)
         dialog = PreviewDialog(plan, self.window, True)
-        dialog.consent.setChecked(True)
         self.assertFalse(dialog.run_button.isEnabled())
         dialog.deleteLater()
         valid = PreviewDialog(self.service.preview(self.window.specs, backup_existing=True), self.window, True)
-        self.assertFalse(valid.run_button.isEnabled())
-        valid.consent.setChecked(True)
         self.assertTrue(valid.run_button.isEnabled())
         valid.deleteLater()
+
+    def test_one_click_create_unlink_and_only_refresh_changed_rows(self):
+        index = next(i for i, spec in enumerate(self.window.specs)
+                     if self.service.inspect(spec)["target_kind"] == "missing")
+        self.window.toggle_checked(index)
+        with (patch.object(PreviewDialog, "exec", return_value=QDialog.DialogCode.Rejected) as preview,
+              patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Ok) as popup,
+              patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No) as question,
+              patch.object(self.window, "collect_status", wraps=self.window.collect_status) as collected):
+            self.assertIn("创建链接", self.window.preview_button.text())
+            self.window.preview_selected()
+            self.wait_task()
+            self.assertTrue(self.window.statuses[index]["correct"])
+            self.window.unlink_selected()
+            self.wait_task()
+            self.assertEqual(self.window.statuses[index]["target_kind"], "missing")
+            self.assertEqual([args.args[1] for args in collected.call_args_list], [[index], [index]])
+            self.assertEqual(len(self.window.statuses), len(self.window.specs))
+            preview.assert_not_called()
+            popup.assert_not_called()
+            question.assert_not_called()
+
+    def test_related_rows_refresh_for_changed_target_and_migration_source(self):
+        specs = [LinkSpec("a", r"C:\base\source", r"C:\base\target", "junction"),
+                 LinkSpec("b", r"C:\base\target\nested", r"C:\other\link", "junction"),
+                 LinkSpec("c", r"C:\base\source\new", r"C:\other\new", "junction"),
+                 LinkSpec("d", r"C:\other\existing", r"C:\other\unrelated", "junction")]
+        self.assertEqual(self.window.affected_indices(specs, [0]), [0, 1])
+        self.assertEqual(self.window.affected_indices(specs, [0], include_sources=True), [0, 1, 2])
 
     def test_backup_and_permanent_delete_are_mutually_exclusive(self):
         self.window.backup.setChecked(True)
@@ -431,7 +457,9 @@ class UiTests(unittest.TestCase):
                                        (False, True, False), (False, False, True))):
             with self.subTest(choice=choice):
                 self.window.policy.setCurrentIndex(choice)
-                with patch.object(self.service, "preview", wraps=self.service.preview) as preview, patch.object(PreviewDialog, "exec", return_value=QDialog.DialogCode.Rejected):
+                with (patch.object(self.service, "preview", wraps=self.service.preview) as preview,
+                      patch.object(PreviewDialog, "exec", return_value=QDialog.DialogCode.Rejected),
+                      patch.object(self.window, "operation_done")):
                     self.window.preview_selected()
                     self.wait_task()
                 self.assertEqual(preview.call_args.kwargs, {"backup_existing": flags[0], "delete_existing": flags[1], "move_existing": flags[2]})
@@ -454,7 +482,6 @@ class UiTests(unittest.TestCase):
         self.assertIn('同名文件不覆盖', detail)
         self.assertIn('演示仅模拟迁移', detail)
         self.assertFalse(dialog.delete_consent.isVisible())
-        dialog.consent.setChecked(True)
         self.assertTrue(dialog.run_button.isEnabled())
 
     def test_delete_preview_marks_only_actual_data_loss_as_danger(self):
@@ -478,17 +505,15 @@ class UiTests(unittest.TestCase):
             if action == PlanAction.CREATE:
                 self.assertIn("目标不存在", detail)
         self.assertTrue({PlanAction.DELETE_DATA, PlanAction.DELETE_LINK, PlanAction.CREATE}.issubset(seen))
-        dialog.consent.setChecked(True)
         self.assertFalse(dialog.run_button.isEnabled())
 
     def test_delete_mode_requires_explicit_data_loss_consent(self):
         plan = self.service.preview(self.window.specs, delete_existing=True)
         dialog = PreviewDialog(plan, self.window, False)
-        dialog.consent.setChecked(True)
         self.assertFalse(dialog.run_button.isEnabled())
         dialog.delete_consent.setChecked(True)
         self.assertTrue(dialog.run_button.isEnabled())
-        dialog.consent.setChecked(False)
+        dialog.delete_consent.setChecked(False)
         self.assertFalse(dialog.run_button.isEnabled())
         dialog.deleteLater()
 
@@ -582,15 +607,12 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(calls[-2:], [("preview", "record"), ("recover", "record")])
                 done.assert_called_once()
         valid = RecoveryDialog({"success": True, "message": "review", "results": []}, self.window)
-        self.assertFalse(valid.run_button.isEnabled())
-        valid.consent.setChecked(True)
         self.assertTrue(valid.run_button.isEnabled())
         valid.deleteLater()
 
-    def test_failed_recovery_plan_cannot_run_even_when_checked(self):
+    def test_failed_recovery_plan_cannot_run(self):
         result = {"success": False, "message": "changed path", "results": []}
         dialog = RecoveryDialog(result, self.window)
-        dialog.consent.setChecked(True)
         self.assertFalse(dialog.run_button.isEnabled())
         dialog.deleteLater()
         with patch.object(self.service, "preview_recovery", return_value=result), patch.object(self.service, "recover") as recovered, patch.object(RecoveryDialog, "exec", return_value=QDialog.DialogCode.Accepted):

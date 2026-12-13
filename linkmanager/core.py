@@ -42,6 +42,10 @@ def _readlink(path: Path) -> Path:
     return Path(os.path.abspath(raw))
 
 
+def _is_reparse_info(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+
+
 def _kind(path: Path, source: Path | None = None) -> str:
     try:
         info = path.lstat()
@@ -53,7 +57,7 @@ def _kind(path: Path, source: Path | None = None) -> str:
     if tag == SYMLINK_TAG or stat.S_ISLNK(info.st_mode):
         is_dir = bool(getattr(info, 'st_file_attributes', 0) & 0x10) if os.name == 'nt' else path.is_dir()
         return 'dir_symlink' if is_dir else 'file_symlink'
-    if _reparse(path):
+    if _is_reparse_info(info):
         return 'unknown_reparse'
     if stat.S_ISDIR(info.st_mode):
         return 'directory'
@@ -73,7 +77,7 @@ def _fingerprint(path: Path) -> Fingerprint:
               'size': info.st_size, 'mtime': info.st_mtime_ns, 'ctime': info.st_ctime_ns,
               'nlink': info.st_nlink, 'attributes': getattr(info, 'st_file_attributes', 0),
               'tag': getattr(info, 'st_reparse_tag', 0)}
-    if _reparse(path):
+    if _is_reparse_info(info):
         try:
             result['link'] = str(_readlink(path))
         except OSError:
@@ -165,11 +169,11 @@ def _reject_existing_cycles(pairs: list[tuple[Path, Path]], specs: list[LinkSpec
                         if new_kind in ('junction', 'dir_symlink'):
                             pending.append(new_source)
                         continue
-                    if _reparse(path):
-                        kind = _kind(path)
-                        if kind in ('junction', 'dir_symlink'):
+                    info = entry.stat(follow_symlinks=False)
+                    if _is_reparse_info(info):
+                        if _kind(path) in ('junction', 'dir_symlink'):
                             pending.append(_readlink(path))
-                    elif entry.is_dir(follow_symlinks=False):
+                    elif stat.S_ISDIR(info.st_mode):
                         pending.append(path)
 
 
@@ -489,11 +493,11 @@ class LinkService:
             try:
                 source, target = _path(spec.source), _path(spec.target)
                 item.update(source=str(source), target=str(target))
-                inspected = self.inspect(spec)
-                item['status'] = inspected['status']
                 if batch_error:
                     plan.append(item)
                     continue
+                inspected = self.inspect(spec)
+                item['status'] = inspected['status']
                 if move_existing and spec.kind != 'junction':
                     raise ValueError('移入源目录仅支持 Junction（交接点）')
                 kind = inspected['target_kind']
@@ -593,6 +597,13 @@ class LinkService:
                 migration.validate_batch(plan)
                 ordered = self._ordered_batch(plan, pairs)
                 # Validate every item before even writing the pending transaction.
+                ordinary = all(
+                    item['action_code'] in (PlanAction.CREATE, PlanAction.SKIP, PlanAction.REPLACE_LINK)
+                    and not any(item.get(key) for key in (
+                        'backup_existing', 'delete_existing', 'move_existing', 'backup',
+                        'deletion_fingerprint', 'move_manifest'))
+                    for item in plan
+                )
                 for item, (source, target) in zip(plan, pairs):
                     if item.get('source') != str(source) or item.get('target') != str(target):
                         raise ValueError('配置或展开后的路径已变化，请重新预览')
@@ -604,15 +615,29 @@ class LinkService:
                             raise ValueError(f'预览后目标内容发生变化，请重新预览：{target}')
                     if item.get('backup') and _exists(_path(item['backup'])):
                         raise ValueError(f'备份路径已存在：{item["backup"]}')
-                    fresh = self.preview([item['spec']], bool(item.get('backup_existing')),
-                                         bool(item.get('delete_existing')), bool(item.get('move_existing')))[0]
-                    if not fresh['valid'] or fresh['action_code'] != item.get('action_code'):
-                        raise ValueError(f'操作条件已变化：{target}')
-                    if item.get('move_manifest') != fresh.get('move_manifest'):
-                        raise ValueError(f'预览后迁移内容或源目录发生变化，请重新预览：{target}')
+                    if ordinary:
+                        inspected = self.inspect(item['spec'])
+                        kind = inspected['target_kind']
+                        action = (PlanAction.SKIP if inspected['correct'] else
+                                  PlanAction.CREATE if kind == 'missing' else
+                                  PlanAction.REPLACE_LINK if kind in ('junction', 'dir_symlink', 'file_symlink') else
+                                  PlanAction.BLOCK)
+                        if action != item['action_code']:
+                            raise ValueError(f'操作条件已变化：{target}')
+                    else:
+                        fresh = self.preview([item['spec']], bool(item.get('backup_existing')),
+                                             bool(item.get('delete_existing')), bool(item.get('move_existing')))[0]
+                        if not fresh['valid'] or fresh['action_code'] != item.get('action_code'):
+                            raise ValueError(f'操作条件已变化：{target}')
+                        if item.get('move_manifest') != fresh.get('move_manifest'):
+                            raise ValueError(f'预览后迁移内容或源目录发生变化，请重新预览：{target}')
                 record = self._record('create')
                 for item, (source, target) in ordered:
-                    self._validate(specs)
+                    if ordinary:
+                        _reject_reparse(source)
+                        _reject_reparse(target, include_self=False)
+                    else:
+                        self._validate(specs)
                     created_parents = {raw: fingerprint for previous in record['operations']
                                        for raw, fingerprint in previous.get('parent_fingerprints', {}).items()}
                     _check_parent_identity(target, item['fingerprint'], created_parents)
@@ -648,7 +673,11 @@ class LinkService:
                     elif old_kind == 'hardlink' and item.get('delete_existing'):
                         operation['old_link'] = {'kind': old_kind, 'source': str(source)}
                     record['operations'].append(operation)
-                    self._store(record)
+                    # For a new link with an existing parent, create_pending is
+                    # the first mutation boundary and already contains this record.
+                    direct_create = ordinary and old_kind == 'missing' and target.parent.is_dir()
+                    if not direct_create:
+                        self._store(record)
                     self._ensure_parents(target, operation, record)
                     created_parents.update(operation.get('parent_fingerprints', {}))
                     _check_parent_identity(target, item['fingerprint'], created_parents)
@@ -711,8 +740,11 @@ class LinkService:
                                               'success': True, 'message': detail,
                                               'irreversible': operation['irreversible'],
                                               'backup': operation['backup']})
-                    self._store(record)
-                message = f'已完成 {len(plan)} 项；所有链接均已验证'
+                    # The created fingerprint is already durable; the next
+                    # checkpoint (or final result) also records this result row.
+                    if not ordinary:
+                        self._store(record)
+                message = f'已完成 {len(plan)} 项'
                 if record.get('irreversible'):
                     message += '；普通目标数据已永久删除，不能恢复'
                 return self._finish(record, True, message)
@@ -958,9 +990,7 @@ class LinkService:
                     fingerprints.append(_fingerprint(target))
                 record = self._record('unlink')
                 for spec, (source, target), fingerprint in zip(specs, pairs, fingerprints):
-                    self._validate(specs, require_source=False)
-                    if not _matches_fingerprint(target, fingerprint, spec.kind == 'hardlink'):
-                        raise ValueError(f'移除前目标发生变化：{target}')
+                    _reject_reparse(source)
                     operation: OperationRecord = {'spec': asdict(spec), 'source': str(source), 'target': str(target), 'phase': 'remove_pending'}
                     record['operations'].append(operation)
                     self._store(record)
@@ -968,7 +998,7 @@ class LinkService:
                     operation['phase'] = 'removed'
                     record['results'].append({'project': spec.project, 'target': str(target), 'success': True, 'message': '已移除链接入口；源数据保留'})
                     self._store(record)
-                return self._finish(record, True, f'已移除 {len(specs)} 个链接入口；此记录暂不支持自动撤销')
+                return self._finish(record, True, f'已移除 {len(specs)} 个链接入口')
             except Exception as error:
                 if record is None:
                     return _result(False, [{'project': s.project, 'target': s.target, 'success': False, 'message': str(error)} for s in specs], f'整批未执行：{error}')

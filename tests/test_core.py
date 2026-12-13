@@ -665,6 +665,10 @@ class LinkServiceTests(unittest.TestCase):
         for phase, backup in scenarios:
             with self.subTest(phase=phase):
                 spec = self.make_spec('recover-' + phase, target_exists=backup)
+                if phase == 'prepared':
+                    # A missing parent is a separate filesystem mutation. A
+                    # plain new link journals its first step at create_pending.
+                    spec = LinkSpec(spec.project, spec.source, str(Path(spec.target) / 'link'), spec.kind)
                 with self.interrupt_phase(phase):
                     with self.assertRaises(ProcessInterrupted):
                         self.service.execute(self.service.preview([spec], backup_existing=backup))
