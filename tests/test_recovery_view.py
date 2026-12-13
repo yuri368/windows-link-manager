@@ -145,7 +145,7 @@ class RecoveryDescriptionTests(unittest.TestCase):
         self.assertEqual((self.target / 'original.txt').read_text(encoding='utf-8'), 'original data')
 
     def test_real_missing_original_identity_is_not_described_as_recoverable(self):
-        record = self.interrupt_create('prepared')
+        record = self.interrupt_create('create_pending')
         record['operations'][0]['original_fingerprint'] = {}
         self.service._store(record)
         preview = self.preview_without_changes(record)

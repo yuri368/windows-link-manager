@@ -9,7 +9,7 @@ TONE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def status_tone(state):
-    if state.get("status") in (None, "待检查"):
+    if state.get("status") in (None, "待检查", "待创建", "目标不存在"):
         return "muted"
     if state.get("correct"):
         return "good"

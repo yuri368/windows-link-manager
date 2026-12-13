@@ -90,15 +90,12 @@ def main(argv=None):
                 dialogs.append(("history.png", HistoryDialog(service.history(), window)))
                 dialogs.append(("recovery.png", RecoveryDialog(service.preview_recovery(service.records[0]["id"]), window)))
                 for filename, dialog in dialogs:
-                    if isinstance(dialog, (PreviewDialog, RecoveryDialog)):
-                        dialog.consent.setChecked(True)
                     if isinstance(dialog, HistoryDialog) and dialog.table.rowCount():
                         dialog.table.selectRow(0)
                     save_widget(app, dialog, output / filename)
                     dialog.close()
                     dialog.deleteLater()
                 destructive = PreviewDialog(DemoService().preview(window.specs, delete_existing=True), window, True)
-                destructive.consent.setChecked(True)
                 destructive.delete_consent.setChecked(True)
                 save_widget(app, destructive, output / "delete-preview.png")
                 destructive.close()
