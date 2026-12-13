@@ -65,6 +65,9 @@ QPushButton#primary { background: @accent; color: @on_accent; border-color: @acc
 QPushButton#primary:hover { background: @accent_hover; }
 QPushButton#primary:disabled { background: @selection; color: @muted; border-color: @selection; }
 QPushButton#danger { color: @error; }
+QPushButton#dangerAction { color: @error; background: @error_wash; border-color: @danger_border; font-weight: 600; }
+QPushButton#dangerAction:hover { border-color: @error; }
+QPushButton#dangerAction:disabled { color: @disabled; background: @surface; border-color: @border; }
 QListWidget#projects { background: transparent; border: none; padding: 0; }
 QListWidget#projects::item { padding: 5px 9px; border-radius: 3px; margin: 0 5px; }
 QListWidget#projects::item:selected { background: @selection; color: @text; }

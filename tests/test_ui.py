@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -108,7 +108,7 @@ class UiTests(unittest.TestCase):
                            1: {"status": "待创建"}, 2: {"status": "链接源缺失"}}
         window.populate_table()
         self.assertEqual([window.table.item(i, 5).data(TONE_ROLE) for i in range(4)],
-                         ["good", "warning", "error", "muted"])
+                         ["good", "muted", "error", "muted"])
         window.table.selectRow(0)
         self.assertEqual(window.map_arrow.text(), "→")
         self.assert_raw_mapping(window.specs[0])
@@ -152,11 +152,27 @@ class UiTests(unittest.TestCase):
         self.assertEqual("勾选要操作的记录", self.window.operation_hint.text())
         self.window.toggle_checked(0)
         self.assertTrue(self.window.preview_button.isEnabled())
-        self.assertIn("（1）", self.window.preview_button.text())
+        self.assertEqual("已勾选 1 条", self.window.operation_hint.text())
         self.window.search.setText("no matching records")
         self.assertEqual(len(self.window.selected_specs()), 1)
         self.assertTrue(self.window.preview_button.isEnabled())
         self.assertIn("隐藏 1 条", self.window.operation_hint.text())
+
+    def test_header_checkbox_tracks_visible_rows_and_preserves_hidden_checks(self):
+        window = self.window
+        window.statuses = {0: {"status": "链接正确", "correct": True},
+                           1: {"status": "链接不匹配", "correct": False},
+                           2: {"status": "链接不匹配", "correct": False}}
+        window.checked = {0, 1}
+        window.status_filter.setCurrentIndex(window.status_filter.findData("attention"))
+        self.assertEqual(window.visible_indices, [1, 2])
+        self.assertEqual(window.select_button.checkState(), Qt.CheckState.PartiallyChecked)
+        window.select_button.click()
+        self.assertEqual(window.checked, {0, 1, 2})
+        self.assertEqual(window.select_button.checkState(), Qt.CheckState.Checked)
+        window.select_button.click()
+        self.assertEqual(window.checked, {0})
+        self.assertEqual(window.select_button.checkState(), Qt.CheckState.Unchecked)
 
     def test_mismatched_link_detail_explains_expected_path_and_safe_policy(self):
         spec = self.window.specs[0]
@@ -217,8 +233,7 @@ class UiTests(unittest.TestCase):
             self.assertTrue(window.busy)
             self.assertFalse(window.add_button.isEnabled())
             self.assertFalse(window.edit_button.isEnabled())
-            self.assertFalse(window.backup.isEnabled())
-            self.assertFalse(window.policy.isEnabled())
+            self.assertFalse(window.advanced_button.isEnabled())
             self.assertFalse(window.save_action.isEnabled())
             self.assertTrue(window.search.isEnabled())
             self.assertTrue(window.projects.isEnabled())
@@ -434,6 +449,20 @@ class UiTests(unittest.TestCase):
             popup.assert_not_called()
             question.assert_not_called()
 
+    def test_blocked_direct_create_updates_status_without_showing_modal(self):
+        index = next(i for i, spec in enumerate(self.window.specs)
+                     if self.service.inspect(spec)["target_kind"] == "directory")
+        self.window.statuses[index] = {"status": "待检查"}
+        self.window.toggle_checked(index)
+        with (patch.object(self.service, "execute", wraps=self.service.execute) as execute,
+              patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Ok) as popup):
+            self.window.preview_button.click()
+            self.wait_task()
+            self.assertEqual(self.window.statuses[index]["target_kind"], "directory")
+            self.assertIn("未创建", self.window.feedback.text())
+            execute.assert_not_called()
+            popup.assert_not_called()
+
     def test_related_rows_refresh_for_changed_target_and_migration_source(self):
         specs = [LinkSpec("a", r"C:\base\source", r"C:\base\target", "junction"),
                  LinkSpec("b", r"C:\base\target\nested", r"C:\other\link", "junction"),
@@ -442,37 +471,28 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.affected_indices(specs, [0]), [0, 1])
         self.assertEqual(self.window.affected_indices(specs, [0], include_sources=True), [0, 1, 2])
 
-    def test_backup_and_permanent_delete_are_mutually_exclusive(self):
-        self.window.backup.setChecked(True)
-        self.window.delete_existing.setChecked(True)
-        self.assertFalse(self.window.backup.isChecked())
-        self.assertTrue(self.window.delete_existing.isChecked())
-        self.window.backup.setChecked(True)
-        self.assertFalse(self.window.delete_existing.isChecked())
-        self.assertEqual(self.window.policy.currentIndex(), 1)
-
-    def test_visible_policy_forwards_each_choice_to_service(self):
+    def test_advanced_menu_applies_each_policy_once(self):
         self.window.select_visible(True)
-        for choice, flags in enumerate(((False, False, False), (True, False, False),
-                                       (False, True, False), (False, False, True))):
-            with self.subTest(choice=choice):
-                self.window.policy.setCurrentIndex(choice)
+        cases = ((0, (False, False, False)), (1, (True, False, False)),
+                 (2, (False, False, True)), (3, (False, True, False)))
+        for action_index, flags in cases:
+            with self.subTest(action=action_index):
                 with (patch.object(self.service, "preview", wraps=self.service.preview) as preview,
                       patch.object(PreviewDialog, "exec", return_value=QDialog.DialogCode.Rejected),
                       patch.object(self.window, "operation_done")):
-                    self.window.preview_selected()
+                    self.window.advanced_menu.actions()[action_index].trigger()
                     self.wait_task()
-                self.assertEqual(preview.call_args.kwargs, {"backup_existing": flags[0], "delete_existing": flags[1], "move_existing": flags[2]})
-                self.assertEqual((self.window.backup.isChecked(), self.window.delete_existing.isChecked(),
-                                  self.window.move_existing.isChecked()), flags)
+                    self.assertEqual(preview.call_args.kwargs, {"backup_existing": flags[0],
+                                     "delete_existing": flags[1], "move_existing": flags[2]})
+        with (patch.object(self.service, "preview", wraps=self.service.preview) as preview,
+              patch.object(self.window, "operation_done")):
+            self.window.preview_button.click()
+            self.wait_task()
+            self.assertEqual(preview.call_args.kwargs, {"backup_existing": False,
+                             "delete_existing": False, "move_existing": False})
         self.assertFalse(self.service.history())
 
-    def test_move_policy_is_exclusive_and_preview_explains_direction(self):
-        self.window.backup.setChecked(True)
-        self.window.move_existing.setChecked(True)
-        self.assertFalse(self.window.backup.isChecked())
-        self.assertFalse(self.window.delete_existing.isChecked())
-        self.assertEqual(self.window.policy.currentIndex(), 3)
+    def test_move_preview_explains_direction(self):
         spec = next(spec for spec in self.window.specs if 'Pictures' in spec.target)
         plan = self.service.preview([spec], move_existing=True)
         dialog = PreviewDialog(plan, self.window, True)
@@ -489,14 +509,16 @@ class UiTests(unittest.TestCase):
         dialog = PreviewDialog(plan, self.window, False)
         self.addCleanup(dialog.deleteLater)
         seen = set()
+        plan = sorted(plan, key=lambda item: item["action_code"] != PlanAction.DELETE_DATA)
         for row, item in enumerate(plan):
             action = item["action_code"]
             seen.add(action)
             detail = dialog.table.item(row, 3).text()
             if action == PlanAction.DELETE_DATA:
-                self.assertIn("永久删除", detail)
+                self.assertIn("保留的源", detail)
                 self.assertEqual(dialog.table.item(row, 1).foreground().color(), theme_color("error"))
-                self.assertEqual(dialog.table.item(row, 3).foreground().color(), theme_color("error"))
+                self.assertEqual(dialog.table.item(row, 2).foreground().color(), theme_color("error"))
+                self.assertNotEqual(dialog.table.item(row, 3).foreground().color(), theme_color("error"))
             else:
                 self.assertNotIn("普通目标内容永久删除", detail)
                 self.assertNotEqual(dialog.table.item(row, 1).foreground().color(), theme_color("error"))
@@ -519,9 +541,8 @@ class UiTests(unittest.TestCase):
 
     def test_gui_forwards_delete_mode_and_history_disallows_data_restore(self):
         self.window.select_visible(True)
-        self.window.delete_existing.setChecked(True)
         with patch.object(PreviewDialog, "exec", return_value=QDialog.DialogCode.Accepted), patch.object(self.window, "operation_done") as done:
-            self.window.preview_selected()
+            self.window.preview_selected(strategy="delete")
             self.wait_task()
             done.assert_called_once()
             result, _ = done.call_args.args[0]
@@ -661,9 +682,8 @@ class UiTests(unittest.TestCase):
 
     def test_preview_execution_reaches_memory_service_and_refreshes(self):
         self.window.select_visible(True)
-        self.window.backup.setChecked(True)
         with patch.object(PreviewDialog, "exec", return_value=QDialog.DialogCode.Accepted), patch.object(self.window, "operation_done") as done:
-            self.window.preview_selected()
+            self.window.preview_selected(strategy="backup")
             self.wait_task()
             done.assert_called_once()
             result, states = done.call_args.args[0]

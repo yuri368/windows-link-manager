@@ -744,7 +744,10 @@ class LinkService:
                     # checkpoint (or final result) also records this result row.
                     if not ordinary:
                         self._store(record)
-                message = f'已完成 {len(plan)} 项'
+                changed = len(record['operations'])
+                message = f'已创建或更新 {changed} 项' if changed else '链接已正确，无需更改'
+                if changed and changed < len(plan):
+                    message += f' · 跳过 {len(plan) - changed} 项'
                 if record.get('irreversible'):
                     message += '；普通目标数据已永久删除，不能恢复'
                 return self._finish(record, True, message)
